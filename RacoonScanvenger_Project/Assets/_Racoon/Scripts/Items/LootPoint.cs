@@ -260,7 +260,7 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
             if (userPlayer != player)
             {
                 userPlayer = player;
-                userClient = (int)player.OwnerClientId;
+                userClient = (int)player.PlayerKey;
                 PublishState();
             }
         }

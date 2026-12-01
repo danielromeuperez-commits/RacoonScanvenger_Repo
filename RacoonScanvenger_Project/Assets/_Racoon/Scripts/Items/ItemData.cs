@@ -25,6 +25,9 @@ namespace Racoon.Items
         [Min(0f)] public float boxWeightLeader = 1f;
         [Tooltip("Probabilidad relativa de salir para quien va ÚLTIMO en puntos. Entre medias se interpola.")]
         [Min(0f)] public float boxWeightLast = 1f;
+        [Tooltip("Solo sale si quien abre la caja va al menos este tanto por detrás del líder en puntos " +
+                 "(0,5 = tiene la mitad o menos de los puntos del primero). 0 = sale siempre. Antifas: solo con mucha desventaja.")]
+        [Range(0f, 1f)] public float boxMinBehindLeader = 0f;
 
         [Tooltip("Qué hace el objeto al usarse.")]
         [SerializeReference, SubclassSelector] ItemEffect effect;
@@ -42,6 +45,13 @@ namespace Racoon.Items
         /// <summary>Peso en las Item Box según la posición: 0 = va primero, 1 = va último.</summary>
         public float BoxWeight(float positionFromLeader) =>
             Mathf.Lerp(boxWeightLeader, boxWeightLast, Mathf.Clamp01(positionFromLeader));
+
+        /// <summary>
+        /// Peso en las Item Box sabiendo también cuánto va por detrás del líder
+        /// (<paramref name="behindLeader"/>: 0 = va igual o primero, 1 = tiene 0 puntos y el líder alguno).
+        /// </summary>
+        public float BoxWeight(float positionFromLeader, float behindLeader) =>
+            boxMinBehindLeader > 0f && behindLeader < boxMinBehindLeader ? 0f : BoxWeight(positionFromLeader);
 
         /// <summary>
         /// Se ejecuta SOLO en el servidor cuando el jugador usa el objeto.

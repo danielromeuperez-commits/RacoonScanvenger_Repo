@@ -93,12 +93,7 @@ public class PauseMenu : MonoBehaviour
             optionsPanel.SetActive(false);
 
         // Bloqueamos únicamente los controles del jugador local.
-        if (PlayerController.Local != null)
-        {
-            PlayerController.Local
-                .InputHandler
-                .SetInputEnabled(false);
-        }
+        PlayerController.SetLocalInputEnabled(false);
 
         Cursor.visible = true;
         Cursor.lockState = CursorLockMode.None;
@@ -124,12 +119,7 @@ public class PauseMenu : MonoBehaviour
             optionsPanel.SetActive(false);
 
         // Devolvemos el control al jugador local.
-        if (PlayerController.Local != null)
-        {
-            PlayerController.Local
-                .InputHandler
-                .SetInputEnabled(true);
-        }
+        PlayerController.SetLocalInputEnabled(true);
 
         Cursor.visible = false;
         Cursor.lockState = CursorLockMode.Locked;

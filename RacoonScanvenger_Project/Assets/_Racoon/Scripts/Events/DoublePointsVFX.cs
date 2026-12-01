@@ -127,7 +127,9 @@ namespace Racoon.Events
         {
             if (!doubled || !built || ending) return;
             if (Vector3.Distance(Flat(position), Flat(shelfCenter)) > 1f) return;
-            if (loot != null && loot.IsOwner) CameraFX.Play(grabFx, 1f, accent);
+            // Efecto de cámara de quien coge: solo en su pantalla (nunca con la pantalla compartida).
+            if (loot != null && loot.TryGetComponent(out PlayerController grabber) && grabber.OwnsScreenEffects)
+                CameraFX.Play(grabFx, 1f, accent);
         }
 
         static Vector3 Flat(Vector3 v) => new(v.x, 0f, v.z);
@@ -218,7 +220,7 @@ namespace Racoon.Events
                 nextPlayerSearch = Time.time + 0.5f;
                 localPlayer = null;
                 foreach (PlayerController p in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
-                    if (p.IsSpawned && p.IsOwner) { localPlayer = p; break; }
+                    if (p.IsLocalHuman) { localPlayer = p; break; }
             }
 
             bool show = false;

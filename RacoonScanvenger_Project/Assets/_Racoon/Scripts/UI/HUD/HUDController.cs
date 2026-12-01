@@ -58,19 +58,24 @@ namespace Racoon.UI.HUD
         [Tooltip("Duración que se muestra mientras no hay MatchTimer (s).")]
         [SerializeField, Min(1f)] float defaultDuration = 300f;
 
-        readonly HUDPlayerPresenter[] presenters = new HUDPlayerPresenter[2];
-        readonly MatchStandings.Standing[] bound = new MatchStandings.Standing[2];
-        readonly Action[] inventoryHandlers = new Action[2];
+        const int MaxSlots = 4;
+        // Marcadores montados: 2 de serie; 3-4 en partidas locales (HUDView.EnsurePlayerViews)
+        int slotCount = 2;
+
+        readonly HUDPlayerPresenter[] presenters = new HUDPlayerPresenter[MaxSlots];
+        readonly MatchStandings.Standing[] bound = new MatchStandings.Standing[MaxSlots];
+        readonly Action[] inventoryHandlers = new Action[MaxSlots];
         // Pulsar Usar salta la ruleta de ítems (solo el jugador local)
-        readonly Action[] skipHandlers = new Action[2];
+        readonly Action[] skipHandlers = new Action[MaxSlots];
         // Con un ítem en la ruleta el jugador no puede cambiar de objeto
-        readonly Func<bool>[] rouletteChecks = new Func<bool>[2];
+        readonly Func<bool>[] rouletteChecks = new Func<bool>[MaxSlots];
         readonly List<ItemData> itemPool = new();
         // Reacciones del retrato a lo que le pasa a cada jugador (solo en las variantes con HUDView.reactions)
-        readonly Action<PlayerState>[] actionHandlers = new Action<PlayerState>[2];
-        readonly Action<PlayerState, PlayerState>[] stateHandlers = new Action<PlayerState, PlayerState>[2];
+        readonly Action<PlayerState>[] actionHandlers = new Action<PlayerState>[MaxSlots];
+        readonly Action<PlayerState, PlayerState>[] stateHandlers = new Action<PlayerState, PlayerState>[MaxSlots];
         ItemDatabase poolSource;
         int shownSeconds = -1;
+        const int TrainingSeconds = -2;
         float nextTimerSearch, sessionStart = -1f;
         bool demoMode, warnedNoTimer, reportedTimer;
 
@@ -95,7 +100,7 @@ namespace Racoon.UI.HUD
             {
                 if (demoMode == value) return;
                 demoMode = value;
-                for (int i = 0; i < 2; i++) Bind(i, null);
+                for (int i = 0; i < slotCount; i++) Bind(i, null);
                 if (!value) Rebind();
             }
         }
@@ -105,28 +110,40 @@ namespace Racoon.UI.HUD
             if (!view) view = GetComponent<HUDView>();
             // Retratos en vivo: el montaje lo pone en el prefab; si falta, uno con los valores por defecto
             if (!TryGetComponent(out livePortraits)) livePortraits = gameObject.AddComponent<HUDLivePortraits>();
-            for (int i = 0; i < 2; i++)
-            {
-                int index = i;
-                presenters[i] = new HUDPlayerPresenter(this, view, i + 1)
-                {
-                    LowStamina = lowStamina,
-                    StaminaSmoothing = staminaSmoothing,
-                    ShowBag = showBag,
-                };
-                inventoryHandlers[i] = () => SyncItems(index, true);
-                skipHandlers[i] = () => presenters[index].SkipRoulette();
-                rouletteChecks[i] = () => presenters[index].IsRouletteSpinning;
-                // Al pararse la ruleta vibra el mando de ese jugador (PlayerRumble ignora a los rivales)
-                presenters[i].RouletteStopped += () =>
-                {
-                    if (bound[index] != null) PlayerRumble.Rumble(bound[index].Controller, .15f, .35f, .1f);
-                };
-                actionHandlers[i] = state => OnAction(index, state);
-                stateHandlers[i] = (_, state) => OnState(index, state);
-                presenters[i].ResetView();
-            }
+            for (int i = 0; i < 2; i++) CreatePresenter(i);
             ShowTime(defaultDuration, defaultDuration, false, false);
+        }
+
+        void CreatePresenter(int i)
+        {
+            int index = i;
+            presenters[i] = new HUDPlayerPresenter(this, view, i + 1)
+            {
+                LowStamina = lowStamina,
+                StaminaSmoothing = staminaSmoothing,
+                ShowBag = showBag,
+            };
+            inventoryHandlers[i] = () => SyncItems(index, true);
+            skipHandlers[i] = () => presenters[index].SkipRoulette();
+            rouletteChecks[i] = () => presenters[index].IsRouletteSpinning;
+            // Al pararse la ruleta vibra el mando de ese jugador (PlayerRumble ignora a los rivales)
+            presenters[i].RouletteStopped += () =>
+            {
+                if (bound[index] != null) PlayerRumble.Rumble(bound[index].Controller, .15f, .35f, .1f);
+            };
+            actionHandlers[i] = state => OnAction(index, state);
+            stateHandlers[i] = (_, state) => OnState(index, state);
+            presenters[i].ResetView();
+        }
+
+        // Partidas locales de 3-4: monta (copiando P1/P2) los marcadores que falten
+        void EnsureSlots(int count)
+        {
+            count = Mathf.Min(count, MaxSlots);
+            if (count <= slotCount) return;
+            int ready = view.EnsurePlayerViews(count);
+            for (int i = slotCount; i < ready; i++) CreatePresenter(i);
+            slotCount = Mathf.Max(slotCount, ready);
         }
 
         void OnEnable()
@@ -151,7 +168,7 @@ namespace Racoon.UI.HUD
                 standings.StreakChanged -= OnStreakChanged;
                 standings.LeaderChanged -= RefreshLeader;
             }
-            for (int i = 0; i < 2; i++) Unbind(i); // sin tocar las piezas: puede estar descargándose la escena
+            for (int i = 0; i < slotCount; i++) Unbind(i); // sin tocar las piezas: puede estar descargándose la escena
         }
 
         void OnValidate()
@@ -170,7 +187,7 @@ namespace Racoon.UI.HUD
             if (!demoMode)
             {
                 UpdateTimer();
-                for (int i = 0; i < 2; i++)
+                for (int i = 0; i < slotCount; i++)
                     if (bound[i] != null && bound[i].Controller)
                     {
                         presenters[i].SetStamina(bound[i].Controller.StaminaNormalized);
@@ -178,18 +195,30 @@ namespace Racoon.UI.HUD
                     }
             }
             float deltaTime = Time.unscaledDeltaTime;
-            foreach (var presenter in presenters) presenter.Tick(deltaTime);
+            foreach (var presenter in presenters) presenter?.Tick(deltaTime);
         }
 
         void LateUpdate()
         {
-            foreach (var presenter in presenters) presenter.LateTick();
+            foreach (var presenter in presenters) presenter?.LateTick();
         }
 
         // ---------------- Tiempo ----------------
 
         void UpdateTimer()
         {
+            // Entrenamiento: no hay reloj de partida.
+            if (Racoon.Network.GameSession.IsTraining)
+            {
+                if (shownSeconds != TrainingSeconds)
+                {
+                    shownSeconds = TrainingSeconds;
+                    view.SetTimeText("--:--");
+                    if (view.timer.barFill) view.timer.barFill.fillAmount = 1f;
+                    if (view.timer.urgentSlab) view.timer.urgentSlab.SetActive(false);
+                }
+                return;
+            }
             if (!matchTimer && Time.unscaledTime >= nextTimerSearch)
             {
                 nextTimerSearch = Time.unscaledTime + 1f;
@@ -259,7 +288,8 @@ namespace Racoon.UI.HUD
         {
             if (demoMode || !standings) return;
             var players = standings.Players;
-            for (int i = 0; i < 2; i++)
+            EnsureSlots(players.Count);
+            for (int i = 0; i < slotCount; i++)
             {
                 var standing = i < players.Count ? players[i] : null;
                 if (standing != bound[i]) Bind(i, standing);
@@ -292,7 +322,7 @@ namespace Racoon.UI.HUD
             var presenter = presenters[index];
             if (presenter == null) return;
             presenter.ResetView();
-            if (livePortraits) livePortraits.SetPlayer(index + 1, standing != null ? standing.Controller : null);
+            if (livePortraits && index < 2) livePortraits.SetPlayer(index + 1, standing != null ? standing.Controller : null);
             if (standing == null || !standing.Loot) return;
 
             var vfx = useCharacterColors ? standing.Loot.GetComponentInChildren<PlayerVFX>(true) : null;
@@ -320,7 +350,7 @@ namespace Racoon.UI.HUD
                 standing.Controller.ActionStarted += actionHandlers[index];
                 standing.Controller.StateChanged += stateHandlers[index];
                 // Solo el jugador de esta máquina puede saltarse su ruleta pulsando Usar
-                if (standing.Controller.IsOwner && standing.Controller.InputHandler)
+                if (standing.Controller.IsLocalHuman && standing.Controller.InputHandler)
                     { standing.Controller.InputHandler.UsePressed += skipHandlers[index]; standing.Controller.InputHandler.UseItemPressed += skipHandlers[index]; }
                 OnState(index, standing.Controller.State);
             }
@@ -350,7 +380,7 @@ namespace Racoon.UI.HUD
         }
 
         bool IsBound(MatchStandings.Standing standing) =>
-            !demoMode && standing != null && standing.Index < 2 && bound[standing.Index] == standing;
+            !demoMode && standing != null && standing.Index < slotCount && bound[standing.Index] == standing;
 
         void OnScored(MatchStandings.Standing standing, int gained)
         {
@@ -370,7 +400,7 @@ namespace Racoon.UI.HUD
         void RefreshLeader()
         {
             if (demoMode || !standings) return;
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < slotCount; i++)
                 presenters[i].SetTop(bound[i] != null && standings.Leader == bound[i]);
         }
 

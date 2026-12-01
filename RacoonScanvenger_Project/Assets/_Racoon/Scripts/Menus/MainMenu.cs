@@ -8,6 +8,12 @@ public class MainMenu : MonoBehaviour
 {
     [Header("Escenas")]
     [SerializeField] string gameSceneName = "SCN_Level_Polish";
+    [SerializeField] string trainingSceneName = "SCN_TrainingMode";
+
+    [Header("Selección de modo")]
+    [SerializeField] GameObject mainButtons;
+    [SerializeField] GameObject gameModePanel;
+    [SerializeField] Button firstGameModeButton;
 
     [Header("Navegación")]
     [Tooltip("Primer botón que se seleccionará al empezar a usar mando o teclado.")]
@@ -26,6 +32,7 @@ public class MainMenu : MonoBehaviour
     void Start()
     {
         Time.timeScale = 1f;
+        Racoon.Network.GameSession.Reset();
 
         // Al entrar empezamos utilizando ratón.
         SetMouseMode();
@@ -194,11 +201,17 @@ public class MainMenu : MonoBehaviour
         if (EventSystem.current == null)
             return;
 
+        Button buttonToSelect = gameModePanel != null &&
+            gameModePanel.activeInHierarchy
+            ? firstGameModeButton
+            : firstSelectedButton;
+
         if (EventSystem.current.currentSelectedGameObject == null &&
-            firstSelectedButton != null)
+            buttonToSelect != null &&
+            buttonToSelect.gameObject.activeInHierarchy)
         {
             EventSystem.current.SetSelectedGameObject(
-                firstSelectedButton.gameObject
+                buttonToSelect.gameObject
             );
         }
     }
@@ -210,10 +223,62 @@ public class MainMenu : MonoBehaviour
     public void Play()
     {
         if (AudioManager.Instance != null)
-        {
             AudioManager.Instance.PlaySFX(23);
-        }
 
+        mainButtons.SetActive(false);
+        gameModePanel.SetActive(true);
+
+        SelectMenuButton(firstGameModeButton);
+    }
+
+    // ============================================================
+    // VOLVER AL MENÚ PRINCIPAL
+    // ============================================================
+
+    public void BackToMainMenu()
+    {
+        if (AudioManager.Instance != null)
+            AudioManager.Instance.PlaySFX(23);
+
+        gameModePanel.SetActive(false);
+        mainButtons.SetActive(true);
+
+        SelectMenuButton(firstSelectedButton);
+    }
+
+    // ============================================================
+    // MULTIJUGADOR
+    // ============================================================
+
+    public void Multiplayer()
+    {
+        if (AudioManager.Instance != null)
+            AudioManager.Instance.PlaySFX(23);
+
+        // En la escena de juego se elige: multijugador local (una pantalla) u online.
+        Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Online);
+        LoadGameScene();
+    }
+
+    // ============================================================
+    // UN JUGADOR (contra la IA)
+    // ============================================================
+
+    public void Singleplayer()
+    {
+        // Bloqueado hasta nuevo aviso: el botón no hace nada.
+        if (Racoon.Network.GameSession.LocalModesLocked) return;
+
+        if (AudioManager.Instance != null)
+            AudioManager.Instance.PlaySFX(23);
+
+        // La escena de juego abre directamente la preparación: número de jugadores (tú + IA) y personaje.
+        Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Singleplayer);
+        LoadGameScene();
+    }
+
+    void LoadGameScene()
+    {
         if (SceneTransitionManager.Instance != null)
         {
             SceneTransitionManager.Instance
@@ -221,13 +286,46 @@ public class MainMenu : MonoBehaviour
         }
         else
         {
-            Debug.LogWarning(
-                "MainMenu: no se encontró SceneTransitionManager. " +
-                "Cargando la escena sin transición."
-            );
-
             SceneManager.LoadScene(gameSceneName);
         }
+    }
+
+    // ============================================================
+    // TRAINING MODE
+    // ============================================================
+
+    public void TrainingMode()
+    {
+        if (AudioManager.Instance != null)
+            AudioManager.Instance.PlaySFX(23);
+
+        // La escena de entrenamiento abre directamente la selección de personaje (un jugador, sin IA ni reloj).
+        Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Training);
+
+        if (SceneTransitionManager.Instance != null)
+        {
+            SceneTransitionManager.Instance
+                .LoadSceneWithDiagonalWipe(trainingSceneName);
+        }
+        else
+        {
+            SceneManager.LoadScene(trainingSceneName);
+        }
+    }
+
+    // ============================================================
+    // SELECCIONAR BOTÓN
+    // ============================================================
+
+    void SelectMenuButton(Button button)
+    {
+        if (EventSystem.current == null)
+            return;
+
+        EventSystem.current.SetSelectedGameObject(null);
+
+        if (navigationMode && button != null)
+            EventSystem.current.SetSelectedGameObject(button.gameObject);
     }
 
     // ============================================================
@@ -237,9 +335,7 @@ public class MainMenu : MonoBehaviour
     public void QuitGame()
     {
         if (AudioManager.Instance != null)
-        {
             AudioManager.Instance.PlaySFX(23);
-        }
 
         Debug.Log("Cerrando juego...");
 

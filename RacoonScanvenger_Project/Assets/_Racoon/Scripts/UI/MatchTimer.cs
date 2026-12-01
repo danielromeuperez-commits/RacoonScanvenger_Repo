@@ -173,6 +173,8 @@ public class MatchTimer : NetworkBehaviour
         if (!IsServer)
             return;
 
+        // De 2 a 4 jugadores (las partidas locales tienen 3-4): gana quien mas puntos ha vendido; si empatan los
+        // primeros, empate. La identidad es PlayerController.PlayerKey (OwnerClientId en online, hueco en local).
         PlayerLoot[] players =
             FindObjectsByType<PlayerLoot>(
                 FindObjectsSortMode.None
@@ -188,85 +190,46 @@ public class MatchTimer : NetworkBehaviour
             return;
         }
 
-        Array.Sort(
-            players,
-            (a, b) =>
-                a.OwnerClientId.CompareTo(
-                    b.OwnerClientId
-                )
-        );
+        Array.Sort(players, (a, b) => Key(a).CompareTo(Key(b)));
 
-        PlayerLoot player1 =
-            players[0];
-
-        PlayerLoot player2 =
-            players[1];
-
-        int player1Points =
-            player1.BankedPoints;
-
-        int player2Points =
-            player2.BankedPoints;
-
-        Debug.Log(
-            $"RESULTADO FINAL -> " +
-            $"Jugador {player1.OwnerClientId}: " +
-            $"{player1Points} puntos | " +
-            $"Jugador {player2.OwnerClientId}: " +
-            $"{player2Points} puntos"
-        );
-
-        if (player1Points >
-            player2Points)
+        int best = int.MinValue;
+        int bestCount = 0;
+        PlayerLoot winner = null;
+        var summary = new System.Text.StringBuilder("RESULTADO FINAL ->");
+        foreach (PlayerLoot player in players)
         {
-            Debug.Log(
-                $"Ganador: jugador " +
-                $"{player1.OwnerClientId}"
-            );
-
-            player1.ServerSendMatchResult(true);
-            player2.ServerSendMatchResult(false);
-
-            // Avisamos a los dos clientes de quién ha ganado.
-            ShowMatchResultClientRpc(
-                player1.OwnerClientId,
-                false
-            );
+            summary.Append($" | Jugador {Key(player)}: {player.BankedPoints} puntos");
+            if (player.BankedPoints > best)
+            {
+                best = player.BankedPoints;
+                bestCount = 1;
+                winner = player;
+            }
+            else if (player.BankedPoints == best)
+            {
+                bestCount++;
+            }
         }
-        else if (
-            player2Points >
-            player1Points)
+        Debug.Log(summary.ToString());
+
+        if (bestCount > 1)
         {
-            Debug.Log(
-                $"Ganador: jugador " +
-                $"{player2.OwnerClientId}"
-            );
-
-            player1.ServerSendMatchResult(false);
-            player2.ServerSendMatchResult(true);
-
-            // Avisamos a los dos clientes de quién ha ganado.
-            ShowMatchResultClientRpc(
-                player2.OwnerClientId,
-                false
-            );
+            Debug.Log("La partida ha terminado en empate.");
+            foreach (PlayerLoot player in players) player.ServerSendDrawResult();
+            ShowMatchResultClientRpc(0, true);
+            return;
         }
-        else
-        {
-            Debug.Log(
-                "La partida ha terminado en empate."
-            );
 
-            player1.ServerSendDrawResult();
-            player2.ServerSendDrawResult();
+        Debug.Log($"Ganador: jugador {Key(winner)}");
+        foreach (PlayerLoot player in players) player.ServerSendMatchResult(player == winner);
 
-            // En empate ambos jugadores verán el panel DRAW.
-            ShowMatchResultClientRpc(
-                0,
-                true
-            );
-        }
+        // Avisamos a todos los clientes de quien ha ganado.
+        ShowMatchResultClientRpc(Key(winner), false);
     }
+
+    static ulong Key(PlayerLoot loot) =>
+        loot.TryGetComponent(out PlayerController controller) ? controller.PlayerKey : loot.OwnerClientId;
+
 
     // ============================================================
     // MOSTRAR RESULTADO
@@ -300,12 +263,7 @@ public class MatchTimer : NetworkBehaviour
 
         MatchEnded?.Invoke();
 
-        if (PlayerController.Local != null)
-        {
-            PlayerController.Local
-                .InputHandler
-                .SetInputEnabled(false);
-        }
+        PlayerController.SetLocalInputEnabled(false);
     }
 
     public void ApplyCustomTimeReduction(

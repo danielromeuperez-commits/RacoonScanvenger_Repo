@@ -55,7 +55,8 @@ namespace Racoon.Player
         readonly object runKey = new();
         readonly object tiredKey = new();
 
-        bool IsLocal => controller != null && controller.IsSpawned && controller.IsOwner;
+        // Solo la pantalla de esta persona; en el multijugador en una pantalla, nunca (afecta a uno solo).
+        bool IsLocal => controller != null && controller.OwnsScreenEffects;
 
         void Reset() => controller = GetComponentInParent<PlayerController>();
 
@@ -123,7 +124,7 @@ namespace Racoon.Player
         // El que pega también lo nota, en su máquina (con sus propios ajustes si los tiene).
         static void ConfirmForAttacker(PlayerController attacker, Vector3 towardVictim, float strength)
         {
-            if (attacker == null || !attacker.IsSpawned || !attacker.IsOwner) return;
+            if (attacker == null || !attacker.OwnsScreenEffects) return;
             PlayerCameraShake shaker = attacker.GetComponentInChildren<PlayerCameraShake>();
             if (shaker != null) shaker.Play(shaker.hitConfirm, strength, towardVictim);
         }

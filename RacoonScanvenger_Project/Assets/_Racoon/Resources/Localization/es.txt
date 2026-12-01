@@ -40,7 +40,7 @@ pause.back = Volver
 
 # --- Conexión / sala ---
 lobby.selectmode = ELIGE MODO DE JUEGO
-lobby.local = PARTIDA LOCAL
+lobby.local = MULTIJUGADOR LOCAL
 lobby.online = PARTIDA ONLINE
 lobby.mainmenu = MENÚ PRINCIPAL
 lobby.return = VOLVER
@@ -82,6 +82,20 @@ lobby.readydone = ¡LISTO!
 lobby.locked = BLOQUEADO
 lobby.taken = OCUPADO
 lobby.nocharacter = SIN PERSONAJE
+lobby.localmp.title = MULTIJUGADOR LOCAL
+lobby.single.title = UN JUGADOR
+lobby.playercount = JUGADORES: < {0} >
+lobby.start = EMPEZAR
+lobby.pressjoin = CADA JUGADOR: PULSA UN BOTÓN EN TU MANDO O TECLADO
+lobby.single.info = TÚ CONTRA {0} IA
+lobby.slot = J{0}: {1}
+lobby.device.keyboard = TECLADO Y RATÓN
+lobby.device.gamepad = MANDO ({0})
+lobby.slotchoosing = J{0} · ELIGIENDO
+lobby.slotpicked = J{0}: {1}
+lobby.vsai = CONTRA {0} IA
+lobby.training.title = ENTRENAMIENTO
+lobby.training.info = ENTRENAMIENTO LIBRE
 
 # --- Estado de red ---
 net.disconnectedhost = Desconectado del host.
@@ -111,6 +125,8 @@ match.draw = ¡EMPATE!
 match.winner = GANADOR
 match.you = (TÚ)
 match.mainmenu = Menú principal
+match.playerwins = ¡GANA J{0}!
+net.localfailed = No se pudo empezar la partida local.
 
 # --- HUD ---
 hud.points = PUNTOS

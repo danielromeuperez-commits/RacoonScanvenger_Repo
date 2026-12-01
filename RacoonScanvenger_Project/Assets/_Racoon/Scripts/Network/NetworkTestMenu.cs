@@ -224,6 +224,33 @@ namespace Racoon.Network
             }
         }
 
+        /// <summary>
+        /// Partida local (singleplayer / multijugador en una pantalla): host que solo escucha en este equipo y no
+        /// acepta a nadie más (PlayerSpawnManager rechaza las conexiones de fuera).
+        /// </summary>
+        public async void StartLocalOnlyHost()
+        {
+            if (networkManager.IsListening || networkManager.ShutdownInProgress)
+            {
+                networkManager.Shutdown();
+                while (networkManager.IsListening || networkManager.ShutdownInProgress)
+                    await Task.Yield();
+            }
+
+            // Solo en 127.0.0.1 y con un puerto distinto del online/LAN: si uno está ocupado, el siguiente.
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                transport.SetConnectionData("127.0.0.1", (ushort)(port + 13 + attempt), "127.0.0.1");
+                if (networkManager.StartHost())
+                {
+                    status = "";
+                    return;
+                }
+                while (networkManager.ShutdownInProgress) await Task.Yield();
+            }
+            status = Loc.T("net.localfailed");
+        }
+
         public void StartLocalClient()
         {
             string address = joinAddress.Trim();

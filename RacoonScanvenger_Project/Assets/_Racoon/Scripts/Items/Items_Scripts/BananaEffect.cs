@@ -87,9 +87,7 @@ namespace Racoon.Items
 
             banana.Spawn();
 
-            // Quién la ha lanzado (para el «¡AUTOGOL!» y, más adelante, kill-feed y estadísticas).
-            if (banana.TryGetComponent(out BananaTrap trap))
-                trap.ServerSetThrower(user);
+            OnLaunched(banana, user);
 
             // El servidor controla la física de la banana.
             if (banana.TryGetComponent(out Rigidbody body))
@@ -104,6 +102,17 @@ namespace Racoon.Items
                     body.angularVelocity = Vector3.Cross(Vector3.up, facing.normalized) * radiansPerSecond;
                 }
             }
+        }
+
+        /// <summary>
+        /// Solo servidor, recién creado y antes de darle velocidad. Por defecto dice a la BananaTrap quién la ha lanzado
+        /// (para el «¡AUTOGOL!» y, más adelante, kill-feed y estadísticas). Lo sobrescriben otros objetos que se
+        /// lanzan igual (MushroomEffect).
+        /// </summary>
+        protected virtual void OnLaunched(NetworkObject thrown, PlayerController user)
+        {
+            if (thrown.TryGetComponent(out BananaTrap trap))
+                trap.ServerSetThrower(user);
         }
 
         // Lo usan el servidor (para lanzarla) y PlayerItemHandler (para dibujar el arco): siempre coinciden.

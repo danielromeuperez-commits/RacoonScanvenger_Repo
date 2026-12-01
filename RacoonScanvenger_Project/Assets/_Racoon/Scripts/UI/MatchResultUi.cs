@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using Racoon.Gameplay;
 using Racoon.Network;
+using Racoon.Player;
 using Racoon.UI;
 using Racoon.UI.HUD;
 using Racoon.UI.Localization;
@@ -161,8 +162,25 @@ public class MatchResultUI : MonoBehaviour
 
     void ShowResultNow(ulong winnerClientId, bool draw)
     {
-        ulong localId = NetworkManager.Singleton != null ? NetworkManager.Singleton.LocalClientId : 0;
+        // «Yo»: en online mi clientId; en local, la primera persona (P1; en singleplayer la única).
+        ulong localId = PlayerController.Local != null ? PlayerController.Local.PlayerKey
+            : NetworkManager.Singleton != null ? NetworkManager.Singleton.LocalClientId : 0;
         List<(ulong clientId, PlayerCharacterDefinition character)> players = FindPlayers();
+
+        // Con 3-4 jugadores solo hay dos huecos: el ganador a la izquierda y el que más puntos tiene del resto.
+        if (players.Count > 2)
+        {
+            List<(ulong, PlayerCharacterDefinition)> ranked = RankByPoints(players);
+            int winnerIndex = ranked.FindIndex(p => p.Item1 == winnerClientId);
+            if (!draw && winnerIndex > 0)
+            {
+                var w = ranked[winnerIndex];
+                ranked.RemoveAt(winnerIndex);
+                ranked.Insert(0, w);
+            }
+            players = ranked;
+        }
+
         (ulong, PlayerCharacterDefinition) p1 = players.Count > 0 ? players[0] : (ulong.MaxValue, (PlayerCharacterDefinition)null);
         (ulong, PlayerCharacterDefinition) p2 = players.Count > 1 ? players[1] : (ulong.MaxValue - 1, (PlayerCharacterDefinition)null);
 
@@ -173,6 +191,14 @@ public class MatchResultUI : MonoBehaviour
 
         string title = Loc.T(draw ? "match.draw" : localId == winnerClientId ? "match.win" : "match.lose");
         Color color = draw ? drawColor : localId == winnerClientId ? victoryColor : defeatColor;
+
+        // Multijugador en una pantalla: no hay un «tú»; se dice quién ha ganado.
+        if (GameSession.SharedScreen)
+        {
+            title = draw ? Loc.T("match.draw") : Loc.F("match.playerwins", winnerClientId + 1);
+            color = draw ? drawColor : victoryColor;
+            localId = ulong.MaxValue - 2;
+        }
 
         Show(title, color,
             (p1.Item2, p1.Item1 == localId, result1),
@@ -356,14 +382,27 @@ public class MatchResultUI : MonoBehaviour
         if (manager != null && manager.SpawnManager != null && roster != null)
             foreach (NetworkObject player in manager.SpawnManager.SpawnedObjectsList)
             {
-                if (player == null || !player.IsPlayerObject) continue;
+                // En las partidas locales los jugadores 2-4 no son PlayerObject (son del host): se miran todos.
+                if (player == null || !player.TryGetComponent(out PlayerController controller)) continue;
                 PlayerCharacterDefinition character = null;
                 foreach (PlayerCharacterDefinition candidate in roster.Characters)
                     if (Matches(candidate, player)) { character = candidate; break; }
-                found.Add((player.OwnerClientId, player.NetworkObjectId, character));
+                found.Add((controller.PlayerKey, player.NetworkObjectId, character));
             }
         found.Sort((x, y) => x.owner != y.owner ? x.owner.CompareTo(y.owner) : x.id.CompareTo(y.id));
         return found.ConvertAll(p => (p.owner, p.character));
+    }
+
+    // Orden por puntos vendidos (de más a menos), para partidas de 3-4.
+    static List<(ulong, PlayerCharacterDefinition)> RankByPoints(List<(ulong, PlayerCharacterDefinition)> players)
+    {
+        var points = new Dictionary<ulong, int>();
+        foreach (PlayerController controller in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+            if (controller.IsSpawned && controller.TryGetComponent(out Racoon.Player.PlayerLoot loot))
+                points[controller.PlayerKey] = loot.BankedPoints;
+        var ranked = new List<(ulong, PlayerCharacterDefinition)>(players);
+        ranked.Sort((a, b) => (points.TryGetValue(b.Item1, out int pb) ? pb : 0).CompareTo(points.TryGetValue(a.Item1, out int pa) ? pa : 0));
+        return ranked;
     }
 
     static bool Matches(PlayerCharacterDefinition character, NetworkObject player) =>

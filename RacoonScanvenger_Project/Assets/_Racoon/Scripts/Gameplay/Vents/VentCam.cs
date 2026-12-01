@@ -74,7 +74,9 @@ namespace Racoon.Cameras
             foreach (VentilationPlayer p in players)
             {
                 if (!p.IsSpawned) continue;
-                if (p.IsOwner) localPlayer = p;
+                // La persona de esta maquina (la IA tambien es del host, pero no mira la pantalla).
+                if (localPlayer == null && p.IsOwner && p.TryGetComponent(out PlayerController owner) && owner.IsLocalHuman)
+                    localPlayer = p;
                 if (p.IsInsideVentSynced) insideCount++;
             }
 
@@ -82,6 +84,10 @@ namespace Racoon.Cameras
 
             bool localInside = localPlayer.IsInsideVentSynced;
             bool someoneInside = insideCount > 0;
+
+            // Multijugador en una pantalla: el zoom al conducto es de un solo jugador; la camara se queda con el grupo.
+            if (Racoon.Network.GameSession.SharedScreen)
+                localInside = someoneInside = false;
 
             CameraMode nextMode;
             Transform desiredTarget;

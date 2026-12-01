@@ -98,6 +98,9 @@ namespace Racoon.Items
             NetworkVariableWritePermission.Server
         );
 
+        /// <summary>Se puede coger ahora mismo (la IA va a por ella).</summary>
+        public bool IsAvailable => IsSpawned && available.Value;
+
         // Momento (reloj del servidor) en que reaparece: para que el anillo se llene igual en todos los clientes.
         NetworkVariable<double> respawnAt = new(
             0,
@@ -324,13 +327,14 @@ namespace Racoon.Items
                 return null;
 
             float position = PositionFromLeader(player);
+            float behind = BehindLeader(player);
             float total = 0f;
             PlayerInventory inventory = player.Inventory;
 
             foreach (ItemData item in possibleItems)
             {
                 if (item != null && !inventory.Contains(item))
-                    total += item.BoxWeight(position);
+                    total += item.BoxWeight(position, behind);
             }
 
             if (total <= 0f)
@@ -343,7 +347,7 @@ namespace Racoon.Items
                 if (item == null || inventory.Contains(item))
                     continue;
 
-                pick -= item.BoxWeight(position);
+                pick -= item.BoxWeight(position, behind);
 
                 if (pick <= 0f)
                     return item;
@@ -352,7 +356,8 @@ namespace Racoon.Items
             // Por redondeo: el último válido.
             for (int i = possibleItems.Length - 1; i >= 0; i--)
             {
-                if (possibleItems[i] != null && !inventory.Contains(possibleItems[i]))
+                if (possibleItems[i] != null && !inventory.Contains(possibleItems[i]) &&
+                    possibleItems[i].BoxWeight(position, behind) > 0f)
                     return possibleItems[i];
             }
 
@@ -376,6 +381,20 @@ namespace Racoon.Items
             }
 
             return ahead / (float)(loots.Length - 1);
+        }
+
+        // Cuánto va por detrás del líder: 0 = va primero (o empatado, o nadie tiene puntos), 1 = no tiene puntos y el
+        // líder sí. Mismos puntos que PositionFromLeader (los que tendría si vendiera). Lo usa ItemData.boxMinBehindLeader.
+        static float BehindLeader(PlayerController player)
+        {
+            if (!player.TryGetComponent(out PlayerLoot mine))
+                return 0f;
+
+            int leader = 0;
+            foreach (PlayerLoot loot in FindObjectsByType<PlayerLoot>(FindObjectsSortMode.None))
+                leader = Mathf.Max(leader, loot.PotentialPoints);
+
+            return leader > 0 ? Mathf.Clamp01(1f - mine.PotentialPoints / (float)leader) : 0f;
         }
 
         // Todos los clientes: quién la ha cogido (para que la caja vuele hacia él) + VFX y sonido.
