@@ -3,6 +3,7 @@ using UnityEngine;
 using UnityEngine.AI;
 using Unity.Netcode;
 using Racoon.Player;
+using Racoon.Items;
 
 [RequireComponent(typeof(Rigidbody))]
 [RequireComponent(typeof(NavMeshAgent))]
@@ -26,9 +27,13 @@ public class Enemy_logic : NetworkBehaviour
     [Header("VUELTA A PATRULLA")]
     [SerializeField] float returnToPatrolDelay = 1.5f;
 
-    [Header("STUN")]
+    [Header("STUN Y LOOT")]
     [SerializeField] float stunDuration = 2f;
     [SerializeField] float stunCooldown = 1f;
+    [Tooltip("Si está activo, al golpear/aturdir a un jugador suelta loot.")]
+    [SerializeField] bool dropLootOnHit = true;
+    [Tooltip("Fracción del loot sin vender que suelta el jugador cuando le golpea este enemigo (ej. 0.6 = 60%).")]
+    [SerializeField, Range(0f, 1f)] float enemyHitDropFraction = 0.6f;
 
     // =========================================================
     // COMPONENTES
@@ -44,6 +49,7 @@ public class Enemy_logic : NetworkBehaviour
     PlayerController targetPlayer;
     PlayerInputHandler targetInput;
     Rigidbody targetRigidbody;
+    PlayerLoot targetLoot;
 
     // =========================================================
     // ESTADO
@@ -712,6 +718,7 @@ public class Enemy_logic : NetworkBehaviour
             targetPlayer = null;
             targetInput = null;
             targetRigidbody = null;
+            targetLoot = null;
 
             return;
         }
@@ -729,6 +736,9 @@ public class Enemy_logic : NetworkBehaviour
 
             targetRigidbody =
                 closestPlayer.GetComponent<Rigidbody>();
+
+            targetLoot =
+                closestPlayer.GetComponent<PlayerLoot>();
 
             Debug.Log(
                 $"[{name}] OBJETIVO → {closestPlayer.name}"
@@ -774,8 +784,13 @@ public class Enemy_logic : NetworkBehaviour
 
     IEnumerator StunPlayer()
     {
-        if (targetPlayer == null)
+        if (!IsServer || targetPlayer == null)
             yield break;
+
+        PlayerController hitPlayer = targetPlayer;
+        PlayerInputHandler hitInput = targetInput;
+        Rigidbody hitRigidbody = targetRigidbody;
+        PlayerLoot hitLoot = targetLoot != null ? targetLoot : hitPlayer.GetComponent<PlayerLoot>();
 
         stunned = true;
         chasing = false;
@@ -793,26 +808,41 @@ public class Enemy_logic : NetworkBehaviour
         StopEnemy();
 
         Debug.Log(
-            $"[{name}] STUN → {targetPlayer.name}"
+            $"[{name}] STUN → {hitPlayer.name}"
         );
+
+        // =====================================================
+        // SOLTAR LOOT AL GOLPEAR
+        // =====================================================
+
+        if (dropLootOnHit && hitLoot != null)
+        {
+            Vector3 away = hitPlayer.transform.position - transform.position;
+            away.y = 0f;
+
+            if (away.sqrMagnitude < 0.0001f)
+                away = -hitPlayer.transform.forward;
+
+            hitLoot.ServerDropLoot(away.normalized, enemyHitDropFraction);
+        }
 
         // =====================================================
         // PARAR PLAYER
         // =====================================================
 
-        if (targetRigidbody != null)
+        if (hitRigidbody != null)
         {
             Vector3 velocity =
-                targetRigidbody.linearVelocity;
+                hitRigidbody.linearVelocity;
 
-            targetRigidbody.linearVelocity =
+            hitRigidbody.linearVelocity =
                 new Vector3(
                     0f,
                     velocity.y,
                     0f
                 );
 
-            targetRigidbody.angularVelocity =
+            hitRigidbody.angularVelocity =
                 Vector3.zero;
         }
 
@@ -820,9 +850,9 @@ public class Enemy_logic : NetworkBehaviour
         // DESACTIVAR INPUT
         // =====================================================
 
-        if (targetInput != null)
+        if (hitInput != null)
         {
-            targetInput.SetInputEnabled(false);
+            hitInput.SetInputEnabled(false);
         }
 
         // =====================================================
@@ -837,11 +867,11 @@ public class Enemy_logic : NetworkBehaviour
         // DEVOLVER INPUT
         // =====================================================
 
-        if (targetInput != null)
+        if (hitInput != null)
         {
-            targetInput.SetInputEnabled(
-                targetPlayer != null &&
-                targetPlayer.IsOwner
+            hitInput.SetInputEnabled(
+                hitPlayer != null &&
+                hitPlayer.IsOwner
             );
         }
 
