@@ -143,7 +143,7 @@ namespace Racoon.UI.HUD
             this.view = view;
             this.number = number;
             pv = view.Player(number);
-            floatSign = number == 1 ? -1f : 1f;
+            floatSign = number % 2 == 1 ? -1f : 1f;
             hasNickname = pv.tag && !string.IsNullOrEmpty(pv.tag.Text);
 
             for (int i = 0; i < 4; i++)
@@ -561,7 +561,7 @@ namespace Racoon.UI.HUD
             clone.gameObject.SetActive(true);
             foreach (var text in clone.GetComponentsInChildren<TMP_Text>(true)) text.text = word;
             clone.position = portrait.TransformPoint(portrait.rect.center);
-            float lean = number == 1 ? 1f : -1f;
+            float lean = number % 2 == 1 ? 1f : -1f;
             var rest = clone.anchoredPosition + new Vector2(lean * 90f, 70f);
             clone.localRotation = Quaternion.Euler(0f, 0f, Random.Range(-10f, 10f));
             var group = Group(clone.gameObject);
@@ -725,7 +725,7 @@ namespace Racoon.UI.HUD
             reactScale = Vector2.one;
             reactDegrees = 0f;
             if (!view.reactions) return;
-            float lean = number == 1 ? 1f : -1f; // hacia el centro de la pantalla
+            float lean = number % 2 == 1 ? 1f : -1f; // hacia el centro de la pantalla
             runBlend = Mathf.MoveTowards(runBlend, running ? 1f : 0f, deltaTime * RunBlendSpeed);
             dizzyBlend = Mathf.MoveTowards(dizzyBlend, dizzy ? 1f : 0f, deltaTime * 4f);
             var rootOffset = Vector2.zero;
@@ -888,7 +888,7 @@ namespace Racoon.UI.HUD
         {
             var crown = pv.crown;
             float t = Now - topChange;
-            float lean = number == 1 ? 1f : -1f; // hacia el centro de la pantalla: P1 a la derecha, P2 a la izquierda
+            float lean = number % 2 == 1 ? 1f : -1f; // hacia el centro de la pantalla: P1 a la derecha, P2 a la izquierda
             float x = 0f, y = 0f, degrees = 0f, sx = 1f, sy = 1f, alpha = 1f;
             if (!topOn)
             {

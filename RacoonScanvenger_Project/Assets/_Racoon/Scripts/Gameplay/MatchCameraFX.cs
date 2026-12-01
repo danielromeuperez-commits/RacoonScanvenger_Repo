@@ -164,8 +164,16 @@ namespace Racoon.Gameplay
             return null;
         }
 
+        // Efectos de cámara de un jugador: solo en su pantalla (en el multijugador en una pantalla, en ninguna).
         static bool IsLocal(MatchStandings.Standing standing) =>
-            standing != null && standing.Controller != null && standing.Controller == PlayerController.Local;
+            standing != null && standing.Controller != null && standing.Controller.OwnsScreenEffects;
+
+        // Sonidos de un jugador: para cada persona de esta máquina, aunque compartan pantalla.
+        static bool IsLocalHuman(MatchStandings.Standing standing) =>
+            standing != null && standing.Controller != null && standing.Controller.IsLocalHuman;
+
+        // Pantalla compartida: quién estaba en llamas (para el sonido de encenderse).
+        readonly System.Collections.Generic.HashSet<MatchStandings.Standing> sharedOnFire = new();
 
         // ---------------- Ciclo de vida ----------------
 
@@ -241,8 +249,9 @@ namespace Racoon.Gameplay
 
         void UpdateFire()
         {
-            MatchStandings.Standing local = standings != null && PlayerController.Local != null
-                ? FindStanding(standings, PlayerController.Local)
+            PlayerController screenOwner = PlayerController.Local;
+            MatchStandings.Standing local = standings != null && screenOwner != null && screenOwner.OwnsScreenEffects
+                ? FindStanding(standings, screenOwner)
                 : null;
             float fire = local != null && local.OnFire && CameraFireVisible
                 ? 1f + fireStreakStep * Mathf.Max(0, local.Streak - 1)
@@ -255,7 +264,13 @@ namespace Racoon.Gameplay
 
         void OnStreakChanged(MatchStandings.Standing standing)
         {
-            if (!IsLocal(standing)) return;
+            if (!IsLocal(standing))
+            {
+                if (!IsLocalHuman(standing)) return;
+                if (standing.OnFire && sharedOnFire.Add(standing)) AudioManager.Instance.PlaySFX(17);
+                else if (!standing.OnFire) sharedOnFire.Remove(standing);
+                return;
+            }
             if (standing.OnFire && !localOnFire)
             {
                 AudioManager.Instance.PlaySFX(17);
@@ -272,8 +287,9 @@ namespace Racoon.Gameplay
 
         void OnScored(MatchStandings.Standing standing, int points)
         {
-            if (!IsLocal(standing) || points <= 0) return;
+            if (!IsLocalHuman(standing) || points <= 0) return;
             AudioManager.Instance.PlaySFX(20);
+            if (!IsLocal(standing)) return;
             float big = standings.FirePoints > 0 ? (float)points / standings.FirePoints : 1f;
             Play(sell, Mathf.Clamp(0.6f + big * 0.6f, 0.6f, 1.6f));
         }

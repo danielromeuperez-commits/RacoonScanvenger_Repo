@@ -11,7 +11,7 @@ namespace Racoon.UI.HUD
     [RequireComponent(typeof(Graphic))]
     public class HUDTint : MonoBehaviour
     {
-        [Range(1, 2)] public int player = 1;
+        [Range(1, 4)] public int player = 1;
 
         [Tooltip("Opcional: tiñe esta sombra en vez del color del gráfico.")]
         public Shadow shadow;

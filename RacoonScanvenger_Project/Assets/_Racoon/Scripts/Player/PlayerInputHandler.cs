@@ -24,6 +24,7 @@ namespace Racoon.Player
             AutoSwitch = 0,        // Cambia al último dispositivo usado (recomendado)
             AllDevices = 1,        // Cualquier dispositivo mueve al jugador
             LockToFirstDevice = 2, // Un dispositivo fijo por jugador (pruebas con 2 instancias en un PC)
+            FixedDevice = 3,       // Multijugador local: el dispositivo lo asigna el lobby (ConfigureFixedDevice)
         }
 
         [SerializeField] InputActionAsset inputActions;
@@ -47,7 +48,14 @@ namespace Racoon.Player
         /// <summary>Dispositivo que controla a este jugador (null si aún no se ha elegido).</summary>
         public InputDevice PairedDevice { get; private set; }
         public InputDeviceKind ActiveKind => InputDeviceTracker.GetKind(PairedDevice);
-        public bool IsWaitingForDevice => inputEnabled && deviceAssignment != DeviceAssignment.AllDevices && PairedDevice == null;
+        public bool IsWaitingForDevice => inputEnabled && !IsAI && deviceAssignment != DeviceAssignment.AllDevices && PairedDevice == null;
+
+        /// <summary>Lo controla la IA (PlayerAIBrain): no lee ningún dispositivo, los valores los pone el cerebro.</summary>
+        public bool IsAI { get; private set; }
+        /// <summary>IA: el input está activo (no está congelado por la cuenta atrás, la pausa o el final).</summary>
+        public bool IsInputEnabled => inputEnabled;
+
+        InputDevice fixedDevice;
 
         public event Action InteractPressed;
         public event Action SwitchItemPressed;
@@ -71,10 +79,96 @@ namespace Racoon.Player
         bool listening;
         bool inputEnabled;
 
+        /// <summary>
+        /// Multijugador local: este jugador solo escucha <paramref name="device"/> (el teclado va con el ratón).
+        /// Llamar antes de que spawnee.
+        /// </summary>
+        public void ConfigureFixedDevice(InputDevice device)
+        {
+            deviceAssignment = DeviceAssignment.FixedDevice;
+            fixedDevice = device;
+        }
+
+        /// <summary>Lo controla la IA. Llamar antes de que spawnee.</summary>
+        public void ConfigureAI()
+        {
+            IsAI = true;
+        }
+
+        // ---------------- IA: input virtual ----------------
+
+        /// <summary>IA: valores continuos de este frame (stick, correr, mantener interactuar).</summary>
+        public void SetAIState(Vector2 move, bool run, bool interactHeld)
+        {
+            if (!IsAI || !inputEnabled) { if (IsAI) ResetValues(); return; }
+            Move = Vector2.ClampMagnitude(move, 1f);
+            RunHeld = run;
+            InteractHeld = interactHeld;
+        }
+
+        /// <summary>IA: empieza a pulsar Usar (golpe). Se suelta con <see cref="AIReleaseUse"/>.</summary>
+        public void AIPressUse()
+        {
+            if (!IsAI || !inputEnabled || UseHeld) return;
+            UseHeld = true;
+            UseStarted?.Invoke();
+            UsePressed?.Invoke();
+        }
+
+        public void AIReleaseUse()
+        {
+            if (!IsAI || !UseHeld) return;
+            UseHeld = false;
+            UseReleased?.Invoke();
+        }
+
+        /// <summary>IA: pulsa el botón de objeto (se suelta con <see cref="AIReleaseUseItem"/>; toque = autoapuntado).</summary>
+        public void AIPressUseItem()
+        {
+            if (!IsAI || !inputEnabled || UseItemHeld) return;
+            UseItemHeld = true;
+            UseItemPressed?.Invoke();
+        }
+
+        public void AIReleaseUseItem()
+        {
+            if (!IsAI) return;
+            UseItemHeld = false;
+        }
+
+        public void AIPressDash()
+        {
+            if (!IsAI || !inputEnabled) return;
+            DashPressed?.Invoke();
+        }
+
+        public void AIPressInteract()
+        {
+            if (!IsAI || !inputEnabled) return;
+            InteractPressed?.Invoke();
+        }
+
+        public void AIPressSwitchItem()
+        {
+            if (!IsAI || !inputEnabled) return;
+            SwitchItemPressed?.Invoke();
+        }
+
         public void SetInputEnabled(bool enable)
         {
             if (enable == inputEnabled) return;
             inputEnabled = enable;
+
+            if (IsAI)
+            {
+                // Sin acciones ni dispositivos: al congelarlo se suelta todo.
+                if (!enable)
+                {
+                    if (UseHeld) AIReleaseUse();
+                    ResetValues();
+                }
+                return;
+            }
 
             if (enable)
             {
@@ -93,6 +187,14 @@ namespace Racoon.Player
                 {
                     runtimeActions.devices = null;
                     map.Enable();
+                    return;
+                }
+
+                // Multijugador local: su dispositivo y ningún otro (no escucha el último usado).
+                if (deviceAssignment == DeviceAssignment.FixedDevice)
+                {
+                    if (fixedDevice != null && fixedDevice.added) PairWith(fixedDevice);
+                    else WaitForDevice();
                     return;
                 }
 
@@ -199,6 +301,15 @@ namespace Racoon.Player
 
         void OnDeviceChange(InputDevice device, InputDeviceChange change)
         {
+            if (deviceAssignment == DeviceAssignment.FixedDevice)
+            {
+                // Su mando se desconecta: se queda quieto hasta que vuelva el mismo mando.
+                if (device != fixedDevice) return;
+                if (change == InputDeviceChange.Removed || change == InputDeviceChange.Disconnected) WaitForDevice();
+                else if ((change == InputDeviceChange.Added || change == InputDeviceChange.Reconnected) && device.added) PairWith(device);
+                return;
+            }
+
             if (device != PairedDevice) return;
             if (change != InputDeviceChange.Removed && change != InputDeviceChange.Disconnected) return;
 
@@ -214,7 +325,7 @@ namespace Racoon.Player
 
         void Update()
         {
-            if (!inputEnabled || !map.enabled) return;
+            if (IsAI || !inputEnabled || map == null || !map.enabled) return;
 
             Move = Vector2.ClampMagnitude(moveAction.ReadValue<Vector2>(), 1f);
             RunHeld = runAction.IsPressed();

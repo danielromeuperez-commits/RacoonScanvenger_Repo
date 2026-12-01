@@ -158,7 +158,10 @@ namespace Racoon.Player
         float nextScan;
         bool wasEnergized;
 
-        bool IsLocal => controller != null && controller.IsSpawned && controller.IsOwner;
+        // Solo la pantalla de esta persona; en el multijugador en una pantalla, nunca (afecta a uno solo).
+        bool IsLocal => controller != null && controller.OwnsScreenEffects;
+        // Los sonidos de «me han dado» sí suenan para cada persona, aunque compartan pantalla.
+        bool IsLocalHuman => controller != null && controller.IsLocalHuman;
 
         // ---------------- Arranque automático ----------------
 
@@ -218,6 +221,8 @@ namespace Racoon.Player
             {
                 foreach (object key in Keys)
                     CameraFX.SetContinuous(key, null, 0f);
+                // Pantalla compartida: sin efectos, pero los sonidos de los golpes sí.
+                if (IsLocalHuman) ScanPlayers();
                 return;
             }
 
@@ -266,7 +271,11 @@ namespace Racoon.Player
 
         void OnLightHit(PlayerController victim, PlayerController attacker, int hitNumber)
         {
-            if (!IsLocal) return;
+            if (!IsLocal)
+            {
+                if (victim == controller && IsLocalHuman && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(3);
+                return;
+            }
             if (victim == controller)
             {
                 AudioManager.Instance.PlaySFX(3);
@@ -280,7 +289,11 @@ namespace Racoon.Player
 
         void OnHeavyHit(PlayerController victim, PlayerController attacker)
         {
-            if (!IsLocal) return;
+            if (!IsLocal)
+            {
+                if (victim == controller && IsLocalHuman && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(8);
+                return;
+            }
             if (victim == controller)
             {
                 AudioManager.Instance.PlaySFX(8);

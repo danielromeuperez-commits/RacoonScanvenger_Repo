@@ -126,6 +126,12 @@ namespace Racoon.VFX
         /// <summary>Apaga/enciende los pasos (polvo y huellas). El frenazo también se apaga.</summary>
         public bool StepsEnabled { get; set; } = true;
 
+        /// <summary>
+        /// Cada pisada que toca suelo: (pie derecho, intensidad 0 = andando .. 1 = corriendo). En todos los clientes;
+        /// PlayerHaptics lo usa para que el dueño sienta las pisadas en el mando.
+        /// </summary>
+        public event System.Action<bool, float> Stepped;
+
         /// <summary>Color del humo (tono iluminado). Cambia también el de los puffs que ya están en el aire.</summary>
         public Color SmokeColor
         {
@@ -288,6 +294,7 @@ namespace Racoon.VFX
             float t = Intensity;
             EmitDust(point, forward, Mathf.RoundToInt(Mathf.Lerp(dustCount.x, dustCount.y, t)), t, 1f);
             if (paws != null) PlacePaw(point, normal, forward, right);
+            Stepped?.Invoke(right, t);
         }
 
         void UpdateSkid(float dt)

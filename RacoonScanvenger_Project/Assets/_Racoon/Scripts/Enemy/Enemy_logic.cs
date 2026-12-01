@@ -57,6 +57,14 @@ public class Enemy_logic : NetworkBehaviour
 
     float lastStunTime = -Mathf.Infinity;
 
+    // Solo lectura (lo usa la IA del singleplayer, PlayerAIBrain). Valores del servidor.
+    public bool IsChasing => chasing;
+    /// <summary>Acaba de pillar a alguien y está quieto: no persigue a nadie.</summary>
+    public bool IsStunning => stunned;
+    public PlayerController Target => targetPlayer;
+    public float DetectionRange => detectionRange;
+    public float AttackRange => attackRange;
+
     // =========================================================
     // COROUTINES
     // =========================================================
@@ -671,18 +679,12 @@ public class Enemy_logic : NetworkBehaviour
 
         float closestDistance = detectionRange;
 
+        // Todos los jugadores spawneados (en las partidas locales los jugadores 2-4 no son PlayerObject de nadie).
         foreach (
-            var client
-            in NetworkManager.Singleton.ConnectedClientsList)
+            PlayerController player
+            in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
         {
-            if (client.PlayerObject == null)
-                continue;
-
-            PlayerController player =
-                client.PlayerObject
-                    .GetComponent<PlayerController>();
-
-            if (player == null)
+            if (player == null || !player.IsSpawned)
                 continue;
 
             float distance =

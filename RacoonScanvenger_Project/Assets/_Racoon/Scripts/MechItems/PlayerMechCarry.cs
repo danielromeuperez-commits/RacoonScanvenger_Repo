@@ -1,7 +1,7 @@
 using System.Collections;
 using Racoon.Cameras;
+using Racoon.Feedback.Vibration;
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace Racoon.Player
 {
@@ -23,8 +23,9 @@ namespace Racoon.Player
     /// </summary>
     public class PlayerMechCarry : MonoBehaviour
     {
-        // Despertador: «muy fuerte» y continuo.
-        const float ClockLowMotor = 0.85f, ClockHighMotor = 1f;
+        // Despertador: «muy fuerte» y continuo. El martillo de la campana golpea ~14 veces por segundo.
+        const float ClockLowMotor = 0.4f, ClockHighMotor = 0.55f;
+        const float ClockBellHz = 14f;
         static readonly CameraShakeProfile ClockShake =
             new(1f, new Vector3(1.6f, 1.6f, 2.4f), new Vector3(0.05f, 0.05f, 0f), 26f);
 
@@ -39,7 +40,8 @@ namespace Racoon.Player
         MechKind visualKind;
         float attachTime;
         readonly object shakeKey = new();
-        Gamepad rumblingPad;
+        readonly object rumbleKey = new();
+        readonly object triggerKey = new();
 
         void Awake() => controller = GetComponent<PlayerController>();
 
@@ -176,7 +178,8 @@ namespace Racoon.Player
 
         void UpdateOwnerEffects(MechKind carried)
         {
-            bool ringing = carried == MechKind.Clock && controller != null && controller.IsSpawned && controller.IsOwner;
+            // Sonido y mando: la persona que lo lleva. La sacudida de cámara solo si la pantalla es suya (no compartida).
+            bool ringing = carried == MechKind.Clock && controller != null && controller.IsLocalHuman;
             if (!ringing)
             {
                 StopOwnerEffects();
@@ -196,18 +199,19 @@ namespace Racoon.Player
                 }
             }
 
-            CameraShaker.SetContinuous(shakeKey, ClockShake, 1f, 6f);
-            Gamepad pad = controller.InputHandler != null ? controller.InputHandler.PairedDevice as Gamepad : null;
-            if (pad != rumblingPad && rumblingPad != null && rumblingPad.added) rumblingPad.SetMotorSpeeds(0f, 0f);
-            rumblingPad = pad;
-            if (pad != null && pad.added) pad.SetMotorSpeeds(ClockLowMotor, ClockHighMotor);
+            CameraShaker.SetContinuous(shakeKey, ClockShake, controller.OwnsScreenEffects ? 1f : 0f, 6f);
+            // Timbre del despertador: martilleo (pulsos) sobre un zumbido de fondo, y el gatillo de correr
+            // vibrando en el DualSense. Haptics lo mezcla con el resto y lo pasa al mando nuevo si cambia.
+            Haptics.SetContinuous(controller, rumbleKey, ClockLowMotor, ClockHighMotor, 20f,
+                pulseHz: ClockBellHz, pulseDuty: 0.6f, jitter: 0.25f, lowHz: 140f, highHz: 900f);
+            Haptics.SetTrigger(controller, TriggerSide.Right, triggerKey, TriggerEffect.Vibration(0, 6, 28), 5);
         }
 
         void StopOwnerEffects()
         {
             CameraShaker.SetContinuous(shakeKey, ClockShake, 0f, 6f);
-            if (rumblingPad != null && rumblingPad.added) rumblingPad.SetMotorSpeeds(0f, 0f);
-            rumblingPad = null;
+            Haptics.ClearContinuous(rumbleKey);
+            Haptics.ClearTrigger(triggerKey);
 
             // Parar el sonido, limpiar el clip y quitar el loop para que no afecte a otros SFX normales
             if (controller != null && controller.IsOwner && AudioManager.Instance != null && AudioManager.Instance.sfxSource != null && AudioManager.Instance.sfxLibrary.Length > 13)

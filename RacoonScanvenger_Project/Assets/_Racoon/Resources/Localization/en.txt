@@ -40,7 +40,7 @@ pause.back = Back
 
 # --- Connection / lobby ---
 lobby.selectmode = SELECT GAME MODE
-lobby.local = LOCAL GAME
+lobby.local = LOCAL MULTIPLAYER
 lobby.online = ONLINE GAME
 lobby.mainmenu = MAIN MENU
 lobby.return = RETURN
@@ -82,6 +82,20 @@ lobby.readydone = READY!
 lobby.locked = LOCKED
 lobby.taken = TAKEN
 lobby.nocharacter = NO CHARACTER
+lobby.localmp.title = LOCAL MULTIPLAYER
+lobby.single.title = SINGLE PLAYER
+lobby.playercount = PLAYERS: < {0} >
+lobby.start = START
+lobby.pressjoin = EACH PLAYER: PRESS A BUTTON ON YOUR GAMEPAD OR KEYBOARD
+lobby.single.info = YOU VS {0} AI
+lobby.slot = P{0}: {1}
+lobby.device.keyboard = KEYBOARD & MOUSE
+lobby.device.gamepad = GAMEPAD ({0})
+lobby.slotchoosing = P{0} · CHOOSING
+lobby.slotpicked = P{0}: {1}
+lobby.vsai = VS {0} AI
+lobby.training.title = TRAINING
+lobby.training.info = FREE TRAINING
 
 # --- Network status ---
 net.disconnectedhost = Disconnected from host.
@@ -111,6 +125,8 @@ match.draw = DRAW!!
 match.winner = WINNER
 match.you = (YOU)
 match.mainmenu = Main Menu
+match.playerwins = P{0} WINS!
+net.localfailed = Couldn't start the local game.
 
 # --- HUD ---
 hud.points = POINTS

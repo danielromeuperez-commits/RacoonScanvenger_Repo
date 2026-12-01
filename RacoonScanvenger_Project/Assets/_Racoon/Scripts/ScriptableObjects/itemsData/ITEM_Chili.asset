@@ -1,0 +1,36 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 59b4b7badf13d2d488ed27cb538841f8, type: 3}
+  m_Name: ITEM_Chili
+  m_EditorClassIdentifier: Assembly-CSharp::Racoon.Items.ItemData
+  displayName: Chile
+  icon: {fileID: 0}
+  heldVisualPrefab: {fileID: 3850318911918318616, guid: 401b1916c1f82ed41a79262d1dfe3291, type: 3}
+  rarityColor: {r: 1, g: 0.35, b: 0.1, a: 1}
+  boxWeightLeader: 1
+  boxWeightLast: 1.2
+  boxMinBehindLeader: 0
+  effect:
+    rid: 5424568849066622976
+  useSfx:
+    clips: []
+    volume: 1
+    pitchVariation: 0.06
+    spatialBlend: 0
+  references:
+    version: 2
+    RefIds:
+    - rid: 5424568849066622976
+      type: {class: ChiliEffect, ns: Racoon.Items, asm: Assembly-CSharp}
+      data:
+        duration: 5
+        auraPrefab: {fileID: 780949995798706132, guid: fd33726057eceb04781150199400ed6f, type: 3}
