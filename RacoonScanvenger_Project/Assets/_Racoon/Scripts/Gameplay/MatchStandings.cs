@@ -23,7 +23,8 @@ namespace Racoon.Gameplay
     /// </summary>
     public class MatchStandings : MonoBehaviour
     {
-        public const int MaxPlayers = 2;
+        // 2 en online; hasta 4 en las partidas locales (singleplayer y multijugador en una pantalla)
+        public const int MaxPlayers = 4;
 
         /// <summary>Estado de un jugador en la clasificación.</summary>
         public sealed class Standing

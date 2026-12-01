@@ -65,6 +65,20 @@ namespace Racoon.Network
             NetworkManager.ConnectionApprovalRequest request,
             NetworkManager.ConnectionApprovalResponse response)
         {
+            // Partida local: solo entra el propio host (crea a todos los jugadores él mismo).
+            if (GameSession.IsLocalMatch && request.ClientNetworkId != NetworkManager.ServerClientId)
+            {
+                Reject(response, "Partida local.");
+                return;
+            }
+
+            if (GameSession.IsLocalMatch)
+            {
+                response.Approved = true;
+                response.CreatePlayerObject = false;
+                return;
+            }
+
             if (networkManager.ConnectedClientsIds.Count >= maxPlayers)
             {
                 Reject(response, "La partida está llena.");
@@ -207,6 +221,43 @@ namespace Racoon.Network
                 $"{character.displayName}."
             );
 
+            return true;
+        }
+
+        /// <summary>Clave de spawn point de los jugadores locales (no choca con ningún clientId real).</summary>
+        static ulong LocalSpawnKey(int slot) => ulong.MaxValue - 16 + (ulong)slot;
+
+        /// <summary>
+        /// Solo servidor, partida local. Crea al jugador del hueco <paramref name="slot"/> (P1 = 0), propiedad del host:
+        /// el host mueve a todos (personas con su dispositivo e IA).
+        /// </summary>
+        public bool ServerSpawnLocalPlayer(int slot, GameSession.LocalSlot data)
+        {
+            if (!networkManager.IsServer) return false;
+
+            PlayerCharacterDefinition character = roster != null ? roster.Get(data.characterIndex) ?? roster.Get(0) : null;
+            if (character == null || character.prefab == null)
+            {
+                Debug.LogError($"Personaje {data.characterIndex} no válido.", this);
+                return false;
+            }
+
+            Pose? spawn = PlayerSpawnPoints.Reserve(LocalSpawnKey(slot));
+            if (spawn == null)
+            {
+                Debug.LogError($"No queda Spawn Point para el jugador local {slot + 1}.", this);
+                return false;
+            }
+
+            NetworkObject playerObject = Instantiate(character.prefab, spawn.Value.position, spawn.Value.rotation);
+            if (playerObject.TryGetComponent(out Racoon.Player.PlayerController controller))
+                controller.ConfigureLocal(slot, data.isAI, data.device);
+
+            // P1 es el PlayerObject del host; los demás, objetos del host sin más.
+            if (slot == 0) playerObject.SpawnAsPlayerObject(NetworkManager.ServerClientId, true);
+            else playerObject.SpawnWithOwnership(NetworkManager.ServerClientId, true);
+
+            Debug.Log($"Jugador local {slot + 1} creado como {character.displayName}{(data.isAI ? " (IA)" : "")}.");
             return true;
         }
 

@@ -1,0 +1,97 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Racoon.Network
+{
+    /// <summary>
+    /// Modo de la partida elegido en los menús. Es estático para que sobreviva al cambio de escena
+    /// (SCN_MainMenu → escena de juego).
+    ///  - Online: como siempre (Relay), 2 jugadores, cada uno en su equipo.
+    ///  - LocalShared: multijugador local en UNA pantalla (cámara compartida), de 2 a 4 personas, un dispositivo cada una.
+    ///  - Singleplayer: una persona contra la IA, de 2 a 4 jugadores en total.
+    ///  - Training: escena de entrenamiento con 1 o 2 personas en la misma pantalla, sin IA ni tiempo límite.
+    /// En los modos locales el equipo hace de host sin aceptar conexiones de fuera y crea a todos los jugadores él mismo.
+    /// </summary>
+    public static class GameSession
+    {
+        public enum GameMode
+        {
+            Online = 0,
+            LocalShared = 1,
+            Singleplayer = 2,
+            Training = 3,
+        }
+
+        /// <summary>
+        /// Bloqueo temporal: los botones de un jugador (contra la IA) y de multijugador local no hacen nada hasta nuevo
+        /// aviso. Poner a false para volver a abrirlos.
+        /// </summary>
+        public static readonly bool LocalModesLocked = true;
+
+        public const int MinPlayers = 2;
+        public const int MaxLocalPlayers = 4;
+
+        /// <summary>Un jugador de una partida local: personaje, si es IA y (si es persona) su dispositivo.</summary>
+        public sealed class LocalSlot
+        {
+            public int characterIndex;
+            public bool isAI;
+            public InputDevice device;
+        }
+
+        public static GameMode Mode { get; private set; } = GameMode.Online;
+
+        static int playerCount = MinPlayers;
+
+        /// <summary>Jugadores en total (personas + IA) de la partida local. 2-4.</summary>
+        public static int PlayerCount
+        {
+            get => playerCount;
+            set => playerCount = Mathf.Clamp(value, MinPlayers, MaxLocalPlayers);
+        }
+
+        /// <summary>Partida sin red real (todos los jugadores los crea este equipo).</summary>
+        public static bool IsLocalMatch => Mode != GameMode.Online;
+
+        /// <summary>Entrenamiento: 1 o 2 personas, sin IA y sin reloj de partida.</summary>
+        public static bool IsTraining => Mode == GameMode.Training;
+
+        public const int MaxTrainingPlayers = 2;
+        static int trainingPlayers = 1;
+
+        /// <summary>Personas en el entrenamiento (1-2), cada una con su dispositivo si son 2.</summary>
+        public static int TrainingPlayers
+        {
+            get => trainingPlayers;
+            set => trainingPlayers = Mathf.Clamp(value, 1, MaxTrainingPlayers);
+        }
+
+        /// <summary>
+        /// Varias personas miran la misma pantalla: los efectos de cámara de un solo jugador no se ven (solo los que
+        /// afectan a todos: tiempo, eventos, final de partida...).
+        /// </summary>
+        public static bool SharedScreen => Mode == GameMode.LocalShared || (Mode == GameMode.Training && trainingPlayers > 1);
+
+        /// <summary>Los jugadores de la partida local en orden (P1, P2...). Vacía en online.</summary>
+        public static readonly List<LocalSlot> Slots = new();
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics()
+        {
+            Mode = GameMode.Online;
+            playerCount = MinPlayers;
+            trainingPlayers = 1;
+            Slots.Clear();
+        }
+
+        public static void SetMode(GameMode mode)
+        {
+            Mode = mode;
+            Slots.Clear();
+        }
+
+        /// <summary>Vuelve al modo por defecto (online). Al salir al menú principal.</summary>
+        public static void Reset() => SetMode(GameMode.Online);
+    }
+}

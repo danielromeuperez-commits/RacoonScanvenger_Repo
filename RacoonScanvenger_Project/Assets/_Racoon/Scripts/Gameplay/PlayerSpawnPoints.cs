@@ -17,6 +17,8 @@ namespace Racoon.Gameplay
 
         [SerializeField] Transform[] points;
         [SerializeField] SelectionMode selection = SelectionMode.InOrder;
+        [Tooltip("Partidas de 3-4 jugadores con menos puntos: distancia lateral de los puntos extra (m).")]
+        [SerializeField, Min(0.5f)] float extraSpacing = 1.5f;
 
         static PlayerSpawnPoints instance;
         readonly Dictionary<ulong, int> reservedByClient = new();
@@ -61,13 +63,44 @@ namespace Racoon.Gameplay
                 for (int i = 0; i < points.Length; i++)
                     if (points[i] != null && !reservedByClient.ContainsValue(i)) free.Add(i);
 
-                if (free.Count == 0) return null;
+                if (free.Count == 0)
+                {
+                    // Más jugadores que puntos (partidas locales de 3-4): puntos extra junto a los de la escena.
+                    index = NextExtraIndex();
+                    reservedByClient[clientId] = index;
+                    return ExtraPose(index);
+                }
                 index = selection == SelectionMode.Random ? free[Random.Range(0, free.Count)] : free[0];
                 reservedByClient[clientId] = index;
             }
 
+            if (index >= points.Length) return ExtraPose(index);
             Transform point = points[index];
             return new Pose(point.position, point.rotation);
+        }
+
+        int NextExtraIndex()
+        {
+            int index = points.Length;
+            while (reservedByClient.ContainsValue(index)) index++;
+            return index;
+        }
+
+        // El punto extra n se pone a un lado de un punto de la escena (alternando), en el suelo de la NavMesh si la hay.
+        Pose ExtraPose(int index)
+        {
+            var valid = new List<Transform>();
+            foreach (Transform t in points) if (t != null) valid.Add(t);
+            if (valid.Count == 0) return new Pose(Vector3.zero, Quaternion.identity);
+
+            int extra = index - points.Length;
+            Transform basePoint = valid[extra % valid.Count];
+            float side = (extra / valid.Count) % 2 == 0 ? 1f : -1f;
+            float distance = extraSpacing * (1 + extra / (valid.Count * 2));
+            Vector3 position = basePoint.position + basePoint.right * (side * distance);
+            if (UnityEngine.AI.NavMesh.SamplePosition(position, out UnityEngine.AI.NavMeshHit hit, extraSpacing, UnityEngine.AI.NavMesh.AllAreas))
+                position = hit.position;
+            return new Pose(position, basePoint.rotation);
         }
 
         void OnDrawGizmos()

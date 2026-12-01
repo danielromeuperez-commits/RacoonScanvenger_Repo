@@ -214,7 +214,7 @@ namespace Racoon.Network
             // Cuando están todos los jugadores conectados,
             // el servidor activa la selección para TODOS.
             if (!gameStarted.Value)
-                characterSelectionActive.Value = connectedCount.Value >= MaxPlayers;
+                characterSelectionActive.Value = !GameSession.IsLocalMatch && connectedCount.Value >= MaxPlayers;
         }
 
         // ============================================================
@@ -347,6 +347,29 @@ namespace Racoon.Network
         // ============================================================
         // EMPEZAR PARTIDA
         // ============================================================
+
+        /// <summary>
+        /// Partida local (singleplayer o multijugador en una pantalla): la selección ya se hizo en el menú sin red.
+        /// Crea a todos los jugadores (P1 = hueco 0) y empieza la partida. Solo servidor.
+        /// </summary>
+        public bool ServerStartLocalMatch(IReadOnlyList<GameSession.LocalSlot> slots)
+        {
+            if (!IsServer || gameStarted.Value || slots == null || slots.Count == 0) return false;
+
+            characterSelectionActive.Value = false;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (!spawnManager.ServerSpawnLocalPlayer(i, slots[i]))
+                {
+                    Debug.LogError($"No se pudo crear al jugador local {i + 1}.");
+                    return false;
+                }
+            }
+
+            gameStarted.Value = true;
+            Debug.Log($"Partida local con {slots.Count} jugadores. Comienza la partida.");
+            return true;
+        }
 
         void StartGameServer()
         {

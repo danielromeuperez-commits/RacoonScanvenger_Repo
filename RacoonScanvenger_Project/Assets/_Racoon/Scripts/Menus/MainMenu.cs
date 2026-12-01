@@ -32,6 +32,7 @@ public class MainMenu : MonoBehaviour
     void Start()
     {
         Time.timeScale = 1f;
+        Racoon.Network.GameSession.Reset();
 
         // Al entrar empezamos utilizando ratón.
         SetMouseMode();
@@ -254,6 +255,30 @@ public class MainMenu : MonoBehaviour
         if (AudioManager.Instance != null)
             AudioManager.Instance.PlaySFX(23);
 
+        // En la escena de juego se elige: multijugador local (una pantalla) u online.
+        Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Online);
+        LoadGameScene();
+    }
+
+    // ============================================================
+    // UN JUGADOR (contra la IA)
+    // ============================================================
+
+    public void Singleplayer()
+    {
+        // Bloqueado hasta nuevo aviso: el botón no hace nada.
+        if (Racoon.Network.GameSession.LocalModesLocked) return;
+
+        if (AudioManager.Instance != null)
+            AudioManager.Instance.PlaySFX(23);
+
+        // La escena de juego abre directamente la preparación: número de jugadores (tú + IA) y personaje.
+        Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Singleplayer);
+        LoadGameScene();
+    }
+
+    void LoadGameScene()
+    {
         if (SceneTransitionManager.Instance != null)
         {
             SceneTransitionManager.Instance
@@ -273,6 +298,9 @@ public class MainMenu : MonoBehaviour
     {
         if (AudioManager.Instance != null)
             AudioManager.Instance.PlaySFX(23);
+
+        // La escena de entrenamiento abre directamente la selección de personaje (un jugador, sin IA ni reloj).
+        Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Training);
 
         if (SceneTransitionManager.Instance != null)
         {

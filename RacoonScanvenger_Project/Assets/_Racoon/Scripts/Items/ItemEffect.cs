@@ -41,6 +41,17 @@ namespace Racoon.Items
         public virtual bool CanUse(PlayerController user) => true;
 
         /// <summary>
+        /// Si usarlo lo gasta (lo quita del inventario). false = se queda en la mano tras usarlo (p. ej. las palomitas:
+        /// se encienden y hay que pasarlas pegando). Por defecto, sí.
+        /// </summary>
+        public virtual bool ConsumeOnUse => true;
+
+        /// <summary>
+        /// Gravedad que se aplica al dibujar el arco de apuntado (1 = la normal, 0 = va en línea recta, p. ej. el tomate).
+        /// </summary>
+        public virtual float ThrowGravityScale => 1f;
+
+        /// <summary>
         /// Para el arco de apuntado (solo visual, en el dueño): desde dónde y con qué velocidad saldría el objeto.
         /// false = no se lanza (no se dibuja arco).
         /// </summary>

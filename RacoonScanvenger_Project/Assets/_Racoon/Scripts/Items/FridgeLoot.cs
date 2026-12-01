@@ -77,7 +77,7 @@ public class FridgeLoot : MonoBehaviour
         foreach (NetworkObject netObj in manager.SpawnManager.SpawnedObjectsList)
         {
             if (netObj == null || !netObj.TryGetComponent(out PlayerController player)) continue;
-            bool free = (int)player.OwnerClientId == user || InPocket(player.transform.position);
+            bool free = (int)player.PlayerKey == user || InPocket(player.transform.position);
 
             scratch.Clear();
             player.GetComponentsInChildren(scratch);

@@ -1,3 +1,4 @@
+using Racoon.Gameplay;
 using Racoon.Network;
 using Racoon.Player;
 using Racoon.UI;
@@ -8,6 +9,7 @@ using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Utilities;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -159,6 +161,37 @@ public class ConnectionMenu : MonoBehaviour
     bool searchRequested;
 
     // ============================================================
+    // PARTIDA LOCAL (singleplayer y multijugador en una pantalla)
+    // ============================================================
+    // Se monta en el LocalPanel de siempre (ya no hay LAN): BTN_HostLocal cambia el número de jugadores y
+    // BTN_JoinLocal empieza. La selección de personaje usa el CharacterSelectionPanel, por turnos, sin red.
+
+    enum LocalStep
+    {
+        None,
+        Setup,       // número de jugadores (y, en multijugador local, cada persona se une con su mando/teclado)
+        Characters,  // cada persona elige personaje por turnos
+    }
+
+    LocalStep localStep;
+    bool localStarting;
+    readonly System.Collections.Generic.List<InputDevice> joinedDevices = new();
+    readonly System.Collections.Generic.List<int> localPicks = new();
+    int localBrowse;
+    System.IDisposable joinListener;
+
+    Button hostLocalButton;
+    Button joinLocalButton;
+    TMP_Text localTitleText;
+
+    bool IsSingleplayer => GameSession.Mode == GameSession.GameMode.Singleplayer;
+    // Entrenamiento: como el multijugador local (cada persona se une con su dispositivo) pero de 1 a 2, sin IA ni reloj.
+    static bool IsTraining => GameSession.IsTraining;
+    int LocalHumans => IsSingleplayer ? 1 : IsTraining ? GameSession.TrainingPlayers : GameSession.PlayerCount;
+    // Plazas de la preparación (dispositivos que se pueden unir).
+    int SetupSlots => IsTraining ? GameSession.TrainingPlayers : GameSession.PlayerCount;
+
+    // ============================================================
     // INICIO
     // ============================================================
 
@@ -185,9 +218,15 @@ public class ConnectionMenu : MonoBehaviour
         SetMenuVisible(true);
         SetLocalWaitingUI(false);
         SetupNavigationCanvasGroup();
+
+        // Viene de «Singleplayer» del menú principal o de «volver a la selección» tras una partida local.
+        if (GameSession.IsLocalMatch) EnterLocalSetup();
+
         Refresh();
         SetMouseMode();
     }
+
+    void OnDestroy() => StopJoinListener();
 
     void Update()
     {
@@ -231,6 +270,17 @@ public class ConnectionMenu : MonoBehaviour
         localPreview = SetupPreview(localPreviewImage, 30, new Vector3(-20f, -500f, 0f));
         rivalPreview = SetupPreview(rivalPreviewImage, 31, new Vector3(20f, -500f, 0f));
 
+        // ◄ ► LISTO: en algunas escenas (SCN_Level_Lightning) van enlazados directamente al CharacterLobbyManager, que
+        // solo sirve en online. Se pasan por este menú, que decide: lobby de red (online) o selección local por turnos.
+        RouteToMenu(previousCharacterButton, PreviousCharacter);
+        RouteToMenu(nextCharacterButton, NextCharacter);
+        RouteToMenu(readyButton, ReadyCharacter);
+
+        Transform local = localPanel != null ? localPanel.transform : null;
+        hostLocalButton = FindIn<Button>(local, "BTN_HostLocal");
+        joinLocalButton = FindIn<Button>(local, "BTN_JoinLocal");
+        localTitleText = FindIn<TMP_Text>(local, "TXT_LocalTitle");
+
         if (searchSessionsButton == null) searchSessionsButton = FindIn<Button>(online, "BTN_SearchOnline");
         if (sessionRowButtons == null || sessionRowButtons.Length == 0)
         {
@@ -256,6 +306,16 @@ public class ConnectionMenu : MonoBehaviour
             onlineWaitingLabel = onlineWaitingPlayerText.GetComponent<TMP_Text>();
             if (onlineWaitingLabel != null) onlineWaitingDefaultText = Loc.T("lobby.waitingplayer");
         }
+    }
+
+    static void RouteToMenu(Button button, UnityEngine.Events.UnityAction action)
+    {
+        if (button == null) return;
+        // Las llamadas del inspector se apagan (no se borran) y queda solo la del menú.
+        for (int i = 0; i < button.onClick.GetPersistentEventCount(); i++)
+            button.onClick.SetPersistentListenerState(i, UnityEngine.Events.UnityEventCallState.Off);
+        button.onClick.RemoveListener(action);
+        button.onClick.AddListener(action);
     }
 
     static T FindIn<T>(Transform root, string path) where T : Component
@@ -405,6 +465,12 @@ public class ConnectionMenu : MonoBehaviour
         if (!keyboardBack && !controllerBack) return;
         if (gameplayStarted) return;
 
+        if (localStep != LocalStep.None)
+        {
+            if (!localStarting) LocalBack();
+            return;
+        }
+
         NetworkManager manager = NetworkManager.Singleton;
         CharacterLobbyManager lobby = Lobby;
 
@@ -428,20 +494,380 @@ public class ConnectionMenu : MonoBehaviour
 
     public void OpenMainSelection()
     {
+        // Los BTN_Back del LocalPanel y de la selección de personaje: en la partida local, un paso atrás.
+        if (localStep != LocalStep.None)
+        {
+            if (!localStarting) LocalBack();
+            return;
+        }
+
         if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
         OpenPage(Page.Mode);
     }
 
+    /// <summary>BTN_Local: multijugador local en una pantalla (sustituye a la antigua partida por LAN).</summary>
     public void OpenLocal()
     {
+        // Bloqueado hasta nuevo aviso: el botón no hace nada.
+        if (GameSession.LocalModesLocked) return;
+
         if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        GameSession.SetMode(GameSession.GameMode.LocalShared);
+        EnterLocalSetup();
         OpenPage(Page.Local);
     }
 
     public void OpenOnline()
     {
         if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        GameSession.SetMode(GameSession.GameMode.Online);
         OpenPage(Page.Online);
+    }
+
+    // ============================================================
+    // PARTIDA LOCAL: PASOS
+    // ============================================================
+
+    void EnterLocalSetup()
+    {
+        page = Page.Local;
+        localStep = LocalStep.Setup;
+        localStarting = false;
+        localPicks.Clear();
+        joinedDevices.Clear();
+
+        if (!IsSingleplayer)
+        {
+            // Revancha: los mismos mandos de la partida anterior; si no, quien ha navegado el menú es P1.
+            foreach (GameSession.LocalSlot slot in GameSession.Slots)
+                if (!slot.isAI && slot.device != null && slot.device.added) TryJoin(slot.device);
+            if (joinedDevices.Count == 0) TryJoin(InputDeviceTracker.LastUsedDevice ?? (InputDevice)Keyboard.current);
+            StartJoinListener();
+        }
+    }
+
+    void LeaveLocal()
+    {
+        StopJoinListener();
+        localStep = LocalStep.None;
+        localStarting = false;
+        localPicks.Clear();
+        joinedDevices.Clear();
+    }
+
+    void LocalBack()
+    {
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+
+        if (localStep == LocalStep.Characters)
+        {
+            // Deshace el último personaje elegido; con ninguno, vuelve a la preparación.
+            if (localPicks.Count > 0)
+            {
+                localBrowse = localPicks[^1];
+                localPicks.RemoveAt(localPicks.Count - 1);
+            }
+            else
+            {
+                localStep = LocalStep.Setup;
+                if (!IsSingleplayer) StartJoinListener();
+            }
+            Refresh();
+            return;
+        }
+
+        // Desde la preparación: singleplayer y entrenamiento vuelven al menú principal; local, a la elección de modo.
+        if (IsSingleplayer || IsTraining)
+        {
+            LeaveLocal();
+            BackToMainMenu();
+            return;
+        }
+
+        LeaveLocal();
+        GameSession.SetMode(GameSession.GameMode.Online);
+        page = Page.Mode;
+        dismissedStatus = null;
+        Refresh();
+    }
+
+    void StartJoinListener()
+    {
+        if (joinListener != null) return;
+        joinListener = InputSystem.onAnyButtonPress.Call(control => TryJoin(control.device));
+    }
+
+    void StopJoinListener()
+    {
+        joinListener?.Dispose();
+        joinListener = null;
+    }
+
+    // Una persona por dispositivo: un mando cada una o el teclado (con su ratón).
+    void TryJoin(InputDevice device)
+    {
+        if (localStep != LocalStep.Setup || IsSingleplayer || device == null) return;
+        if (device is Mouse) device = Keyboard.current;
+        if (device is not Gamepad && device is not Keyboard) return;
+        if (joinedDevices.Contains(device) || joinedDevices.Count >= SetupSlots) return;
+        joinedDevices.Add(device);
+        if (joinedDevices.Count > 1 && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+    }
+
+    /// <summary>BTN_HostLocal: cambia el número de jugadores (2 → 3 → 4 → 2).</summary>
+    public void CyclePlayerCount()
+    {
+        if (localStep != LocalStep.Setup) return;
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (IsTraining)
+        {
+            // Entrenamiento: 1 → 2 → 1.
+            GameSession.TrainingPlayers = GameSession.TrainingPlayers >= GameSession.MaxTrainingPlayers ? 1 : GameSession.TrainingPlayers + 1;
+        }
+        else
+        {
+            int next = GameSession.PlayerCount + 1;
+            GameSession.PlayerCount = next > GameSession.MaxLocalPlayers ? GameSession.MinPlayers : next;
+        }
+        while (joinedDevices.Count > SetupSlots) joinedDevices.RemoveAt(joinedDevices.Count - 1);
+        Refresh();
+    }
+
+    bool LocalSetupReady => IsSingleplayer || joinedDevices.Count >= SetupSlots;
+
+    /// <summary>BTN_JoinLocal: con todos unidos, pasa a elegir personajes.</summary>
+    public void ConfirmLocalSetup()
+    {
+        if (localStep != LocalStep.Setup || !LocalSetupReady) return;
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        StopJoinListener();
+        localStep = LocalStep.Characters;
+        localPicks.Clear();
+        localBrowse = FirstUnlocked(0, 1);
+        Refresh();
+    }
+
+    PlayerCharacterRoster LocalRoster => Lobby != null ? Lobby.Roster : null;
+
+    bool IsLocked(int index)
+    {
+        PlayerCharacterDefinition character = LocalRoster != null ? LocalRoster.Get(index) : null;
+        return character == null || character.locked;
+    }
+
+    int FirstUnlocked(int from, int step)
+    {
+        PlayerCharacterRoster roster = LocalRoster;
+        if (roster == null || roster.Count == 0) return 0;
+        for (int i = 0; i < roster.Count; i++)
+        {
+            int index = ((from + step * i) % roster.Count + roster.Count) % roster.Count;
+            if (!IsLocked(index)) return index;
+        }
+        return from;
+    }
+
+    void LocalStepCharacter(int step)
+    {
+        PlayerCharacterRoster roster = LocalRoster;
+        if (localStarting || roster == null || roster.Count == 0) return;
+        localBrowse = ((localBrowse + step) % roster.Count + roster.Count) % roster.Count;
+    }
+
+    void LocalReady()
+    {
+        if (localStarting || IsLocked(localBrowse)) return;
+        localPicks.Add(localBrowse);
+        if (localPicks.Count < LocalHumans)
+        {
+            // Turno del siguiente: empieza en un personaje distinto si lo hay (se pueden repetir).
+            localBrowse = FirstUnlocked(localBrowse + 1, 1);
+            return;
+        }
+        StartLocalMatch();
+    }
+
+    void StartLocalMatch()
+    {
+        if (!CanStartNetwork()) return;
+
+        GameSession.Slots.Clear();
+        var used = new System.Collections.Generic.List<int>(localPicks);
+        for (int i = 0; i < localPicks.Count; i++)
+        {
+            GameSession.Slots.Add(new GameSession.LocalSlot
+            {
+                characterIndex = localPicks[i],
+                isAI = false,
+                // Singleplayer: cambia al último dispositivo usado, como en online. Local: el suyo y ningún otro.
+                // Entrenamiento con una persona: como singleplayer (cualquier dispositivo).
+                device = IsSingleplayer || (IsTraining && LocalHumans == 1) ? null : joinedDevices[i],
+            });
+        }
+
+        // El resto, IA con personajes al azar (primero los que nadie lleva).
+        int totalPlayers = IsTraining ? GameSession.Slots.Count : GameSession.PlayerCount;
+        for (int i = GameSession.Slots.Count; i < totalPlayers; i++)
+        {
+            int pick = RandomAICharacter(used);
+            used.Add(pick);
+            GameSession.Slots.Add(new GameSession.LocalSlot { characterIndex = pick, isAI = true });
+        }
+
+        localStarting = true;
+        networkTestMenu.StartLocalOnlyHost();
+        StartCoroutine(StartLocalMatchWhenReady());
+    }
+
+    int RandomAICharacter(System.Collections.Generic.List<int> used)
+    {
+        var free = new System.Collections.Generic.List<int>();
+        var all = new System.Collections.Generic.List<int>();
+        PlayerCharacterRoster roster = LocalRoster;
+        for (int i = 0; roster != null && i < roster.Count; i++)
+        {
+            if (IsLocked(i)) continue;
+            all.Add(i);
+            if (!used.Contains(i)) free.Add(i);
+        }
+        var pool = free.Count > 0 ? free : all;
+        return pool.Count > 0 ? pool[Random.Range(0, pool.Count)] : 0;
+    }
+
+    IEnumerator StartLocalMatchWhenReady()
+    {
+        float timeout = Time.unscaledTime + 10f;
+        while (Time.unscaledTime < timeout)
+        {
+            NetworkManager manager = NetworkManager.Singleton;
+            CharacterLobbyManager lobby = Lobby;
+            if (manager != null && manager.IsListening && manager.IsServer && lobby != null && lobby.IsSpawned)
+            {
+                if (lobby.ServerStartLocalMatch(GameSession.Slots)) yield break;
+                break;
+            }
+            yield return null;
+        }
+
+        Debug.LogError("ConnectionMenu: no se pudo empezar la partida local.", this);
+        localStarting = false;
+        if (networkTestMenu != null) networkTestMenu.LeaveGame();
+    }
+
+    void RefreshLocal()
+    {
+        if (localStep == LocalStep.Setup)
+        {
+            ShowOnly(localPanel);
+            RefreshLocalSetupUI();
+        }
+        else
+        {
+            ShowOnly(characterSelectionPanel);
+            RefreshLocalCharacterUI();
+        }
+        RefreshStatus(localStep == LocalStep.Characters && !localStarting, false);
+    }
+
+    void RefreshLocalSetupUI()
+    {
+        int count = SetupSlots;
+
+        SetLabel(localTitleText, Loc.T(IsTraining ? "lobby.training.title" : IsSingleplayer ? "lobby.single.title" : "lobby.localmp.title"));
+        if (hostLocalButton != null)
+            SetLabel(hostLocalButton.GetComponentInChildren<TMP_Text>(), Loc.F("lobby.playercount", count));
+        if (joinLocalButton != null)
+        {
+            joinLocalButton.interactable = LocalSetupReady;
+            SetLabel(joinLocalButton.GetComponentInChildren<TMP_Text>(), Loc.T("lobby.start"));
+        }
+        if (ipInputField != null) SetActive(ipInputField.gameObject, false);
+
+        // Texto de ayuda, quién se ha unido (con qué) y cuántos faltan.
+        SetActive(waitingPlayerText, true);
+        SetLabel(waitingPlayerText != null ? waitingPlayerText.GetComponent<TMP_Text>() : null,
+            IsSingleplayer ? Loc.F("lobby.single.info", count - 1)
+            : IsTraining && count == 1 ? Loc.T("lobby.training.info")
+            : Loc.T("lobby.pressjoin"));
+
+        bool showDevices = !IsSingleplayer && !(IsTraining && count == 1);
+        SetActive(hostIPAddressText != null ? hostIPAddressText.gameObject : null, showDevices);
+        if (showDevices && hostIPAddressText != null)
+        {
+            var lines = new System.Text.StringBuilder();
+            for (int i = 0; i < count; i++)
+            {
+                string device = i < joinedDevices.Count ? DeviceLabel(joinedDevices[i]) : "...";
+                lines.Append(Loc.F("lobby.slot", i + 1, device)).Append('\n');
+            }
+            hostIPAddressText.text = lines.ToString().TrimEnd();
+        }
+
+        SetActive(playerCountText != null ? playerCountText.gameObject : null, showDevices);
+        if (showDevices && playerCountText != null)
+            playerCountText.text = Loc.F("lobby.players", joinedDevices.Count, count);
+    }
+
+    static string DeviceLabel(InputDevice device) =>
+        device is Keyboard ? Loc.T("lobby.device.keyboard") : Loc.F("lobby.device.gamepad", device.displayName);
+
+    static void SetLabel(TMP_Text label, string text)
+    {
+        if (label == null) return;
+        // LocalizedText volvería a poner su clave al cambiar de idioma: estos textos los pone el menú cada frame.
+        if (label.TryGetComponent(out LocalizedText localized) && localized.enabled) localized.enabled = false;
+        if (label.text != text) label.text = text;
+    }
+
+    void RefreshLocalCharacterUI()
+    {
+        PlayerCharacterRoster roster = LocalRoster;
+        PlayerCharacterDefinition selected = roster != null ? roster.Get(localBrowse) : null;
+        bool locked = IsLocked(localBrowse);
+        int turn = Mathf.Min(localPicks.Count, LocalHumans - 1);
+
+        if (characterNameText != null) characterNameText.text = selected != null ? selected.displayName : Loc.T("lobby.nocharacter");
+        if (characterPortraitImage != null)
+        {
+            Sprite portrait = selected != null ? selected.portrait : null;
+            characterPortraitImage.sprite = portrait;
+            characterPortraitImage.enabled = portrait != null;
+            characterPortraitImage.color = locked ? TakenShade : Color.white;
+        }
+        if (characterRingImage != null && characterColors != null && characterColors.Length > 0)
+            characterRingImage.color = characterColors[Mathf.Clamp(localBrowse, 0, characterColors.Length - 1)];
+        if (takenLockAnimator != null) takenLockAnimator.SetBool(LockedId, locked);
+        if (localPreviewImage != null) localPreviewImage.color = locked ? TakenShade : Color.white;
+        if (localPreview != null) localPreview.Show(selected);
+
+        // Al lado: lo que ha elegido el jugador anterior (en singleplayer, nada: los rivales son la IA).
+        PlayerCharacterDefinition previous = localPicks.Count > 0 && roster != null ? roster.Get(localPicks[^1]) : null;
+        if (rivalPreview != null) rivalPreview.Show(previous);
+        if (rivalPortraitImage != null)
+        {
+            rivalPortraitImage.sprite = previous != null ? previous.portrait : null;
+            rivalPortraitImage.enabled = previous != null && previous.portrait != null;
+        }
+        if (rivalNameText != null)
+            rivalNameText.text = IsTraining && previous == null ? Loc.T("lobby.training.info")
+                : IsSingleplayer ? Loc.F("lobby.vsai", GameSession.PlayerCount - 1)
+                : previous != null ? Loc.F("lobby.slotpicked", localPicks.Count, previous.displayName) : "";
+
+        if (readyStatusText != null) readyStatusText.text = Loc.F("lobby.playersready", localPicks.Count, LocalHumans);
+        if (localReadyText != null) localReadyText.text = Loc.F("lobby.slotchoosing", turn + 1);
+        if (rivalReadyText != null)
+            rivalReadyText.text = IsTraining && LocalHumans == 1 ? Loc.T("lobby.training.info")
+                : IsSingleplayer ? Loc.F("lobby.vsai", GameSession.PlayerCount - 1) : "";
+
+        bool canChange = !localStarting;
+        if (previousCharacterButton != null) previousCharacterButton.interactable = canChange;
+        if (nextCharacterButton != null) nextCharacterButton.interactable = canChange;
+        if (readyButton != null)
+        {
+            readyButton.interactable = canChange && !locked;
+            TMP_Text buttonText = readyButton.GetComponentInChildren<TMP_Text>();
+            if (buttonText != null) buttonText.text = Loc.T(localStarting ? "lobby.readydone" : locked ? "lobby.locked" : "lobby.ready");
+        }
     }
 
     void OpenPage(Page target)
@@ -455,22 +881,11 @@ public class ConnectionMenu : MonoBehaviour
     // LOCAL Y ONLINE
     // ============================================================
 
-    public void HostLocal()
-    {
-        if (!CanStartNetwork()) return;
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
-        networkTestMenu.StartLocalHost();
-    }
+    // El LocalPanel ya no es LAN: sus dos botones (ya enlazados en el prefab a HostLocal/JoinLocal) son ahora
+    // «JUGADORES: N» y «EMPEZAR» de la partida local en una pantalla.
+    public void HostLocal() => CyclePlayerCount();
 
-    public void JoinLocal()
-    {
-        if (!CanStartNetwork()) return;
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
-
-        string address = ipInputField != null ? ipInputField.text.Trim() : "";
-        networkTestMenu.SetJoinAddress(string.IsNullOrEmpty(address) ? "127.0.0.1" : address);
-        networkTestMenu.StartLocalClient();
-    }
+    public void JoinLocal() => ConfirmLocalSetup();
 
     public void CreateOnline()
     {
@@ -531,6 +946,12 @@ public class ConnectionMenu : MonoBehaviour
 
     public void ReturnFromLocal()
     {
+        if (localStep != LocalStep.None)
+        {
+            if (!localStarting) LocalBack();
+            return;
+        }
+
         if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
         page = Page.Mode;
         dismissedStatus = null;
@@ -565,21 +986,24 @@ public class ConnectionMenu : MonoBehaviour
     public void PreviousCharacter()
     {
         if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
-        if (Lobby != null) Lobby.PreviousCharacter();
+        if (localStep == LocalStep.Characters) LocalStepCharacter(-1);
+        else if (Lobby != null) Lobby.PreviousCharacter();
         Refresh();
     }
 
     public void NextCharacter()
     {
         if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
-        if (Lobby != null) Lobby.NextCharacter();
+        if (localStep == LocalStep.Characters) LocalStepCharacter(1);
+        else if (Lobby != null) Lobby.NextCharacter();
         Refresh();
     }
 
     public void ReadyCharacter()
     {
         if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
-        if (Lobby != null) Lobby.ReadyLocalPlayer();
+        if (localStep == LocalStep.Characters) LocalReady();
+        else if (Lobby != null) Lobby.ReadyLocalPlayer();
         Refresh();
     }
 
@@ -611,6 +1035,12 @@ public class ConnectionMenu : MonoBehaviour
         if (listening && lobby != null && lobby.IsSpawned && lobby.GameStarted)
         {
             BeginGameplay();
+            return;
+        }
+
+        if (localStep != LocalStep.None)
+        {
+            RefreshLocal();
             return;
         }
 
@@ -877,16 +1307,15 @@ public class ConnectionMenu : MonoBehaviour
     {
         gameplayStarted = true;
         shownPanel = null;
+        StopJoinListener();
+        localStarting = false;
 
         StartCoroutine(BeginGameplayTransition());
     }
 
     IEnumerator BeginGameplayTransition()
     {
-        if (PlayerController.Local != null)
-        {
-            PlayerController.Local.InputHandler.SetInputEnabled(false);
-        }
+        PlayerController.SetLocalInputEnabled(false);
 
         if (SceneTransitionManager.Instance != null)
         {
@@ -908,7 +1337,7 @@ public class ConnectionMenu : MonoBehaviour
             yield return null;
         }
 
-        PlayerController.Local.InputHandler.SetInputEnabled(false);
+        PlayerController.SetLocalInputEnabled(false);
         yield return null;
 
         if (SceneTransitionManager.Instance != null)
@@ -947,7 +1376,11 @@ public class ConnectionMenu : MonoBehaviour
 
     void StartActualMatch(MatchTimer matchTimer)
     {
-        if (matchTimer != null)
+        if (IsTraining)
+        {
+            // Entrenamiento libre: el reloj no arranca, así que la partida no se acaba. Se sale desde la pausa.
+        }
+        else if (matchTimer != null)
         {
             matchTimer.ServerStartMatch();
         }
@@ -956,10 +1389,7 @@ public class ConnectionMenu : MonoBehaviour
             Debug.LogWarning("ConnectionMenu: no se encontró MatchTimer.");
         }
 
-        if (PlayerController.Local != null)
-        {
-            PlayerController.Local.InputHandler.SetInputEnabled(true);
-        }
+        PlayerController.SetLocalInputEnabled(true);
 
         Debug.Log("START!! La partida ha comenzado.");
     }
@@ -1029,6 +1459,7 @@ public class ConnectionMenu : MonoBehaviour
             await System.Threading.Tasks.Task.Yield();
         }
 
+        GameSession.Reset();
         SceneManager.LoadScene(mainMenuSceneName);
     }
 

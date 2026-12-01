@@ -85,6 +85,14 @@ namespace Racoon.Items
         public int Variant => variant.Value;
         public int Points => points;
 
+        /// <summary>Solo servidor. Si <paramref name="loot"/> la recogería ahora al pasar por encima (lo usa la IA).</summary>
+        public bool CanBePickedBy(PlayerLoot loot)
+        {
+            if (!IsSpawned || consumed || points <= 0 || loot == null) return false;
+            float age = Time.time - spawnTime;
+            return age >= (loot == droppedBy ? dropperPickupDelay : pickupDelay);
+        }
+
         Rigidbody body;
         int points;
         float weight;

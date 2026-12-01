@@ -153,6 +153,9 @@ namespace Racoon.Items
             Invoke(nameof(RemoveBanana), lifeTime);
         }
 
+        /// <summary>Solo servidor. Armada y en el suelo: tumba a quien la pise (lo usa la IA para esquivarla).</summary>
+        public bool IsDangerous => IsSpawned && armed && landed && !consumed;
+
         /// <summary>Solo servidor. Quién la ha lanzado (o golpeado por última vez).</summary>
         public void ServerSetThrower(PlayerController player)
         {

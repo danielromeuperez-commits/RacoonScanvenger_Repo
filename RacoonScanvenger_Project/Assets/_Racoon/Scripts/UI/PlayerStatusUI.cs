@@ -142,7 +142,7 @@ namespace Racoon.UI
                 Destroy(gameObject);
                 return;
             }
-            if (loot == null || bagGroup == null || !controller.IsSpawned || !controller.IsOwner)
+            if (loot == null || bagGroup == null || !controller.IsLocalHuman)
             {
                 SetVisible(0f);
                 SetYouVisible(false);

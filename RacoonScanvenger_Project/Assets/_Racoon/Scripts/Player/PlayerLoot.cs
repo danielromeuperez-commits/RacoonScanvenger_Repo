@@ -322,6 +322,28 @@ namespace Racoon.Player
             return points;
         }
 
+        /// <summary>
+        /// Solo servidor. <paramref name="thief"/> le roba <paramref name="fraction"/> de los puntos TOTALES ya
+        /// asegurados (los vendidos, los del marcador); la bolsa sin entregar no se toca. Pasan tal cual a los puntos
+        /// asegurados del ladrón. Devuelve los puntos robados (Antifas).
+        /// </summary>
+        public int ServerStealBankedPoints(PlayerLoot thief, float fraction)
+        {
+            if (!IsServer)
+            {
+                Debug.LogWarning("ServerStealBankedPoints solo se puede llamar en el servidor.", this);
+                return 0;
+            }
+
+            if (thief == null || thief == this || fraction <= 0f || bankedPoints.Value <= 0)
+                return 0;
+
+            int amount = Mathf.Clamp(Mathf.RoundToInt(bankedPoints.Value * fraction), 1, bankedPoints.Value);
+            bankedPoints.Value -= amount;
+            thief.bankedPoints.Value += amount;
+            return amount;
+        }
+
         // Saca de la bolsa productos enteros al azar hasta unos «target» puntos (como mucho maxDroppedPickups piezas).
         // Si no cabe ninguno entero, parte uno. Lo que no estaba apuntado cuenta como genérico.
         List<BagEntry> ServerTakeFromBag(int target)

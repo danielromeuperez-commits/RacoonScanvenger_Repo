@@ -127,6 +127,14 @@ namespace Racoon.UI
                 nextSearch = Time.unscaledTime + 1f;
                 SetLocal(FindLocalPlayer());
             }
+            // Multijugador local: el aviso es de la persona que tiene más cerca (sin cambiar mientras mantiene).
+            else if (PlayerController.HasSeveralLocalHumans && Time.unscaledTime >= nextSearch &&
+                     (localInput == null || !localInput.InteractHeld))
+            {
+                nextSearch = Time.unscaledTime + 0.25f;
+                PlayerController nearest = PlayerController.NearestLocalHuman(sellPoint.transform.position);
+                if (nearest != null && nearest != local) SetLocal(nearest);
+            }
 
             bool visible = false, holding = false;
             if (local != null && localLoot != null)
@@ -222,7 +230,7 @@ namespace Racoon.UI
         static PlayerController FindLocalPlayer()
         {
             foreach (PlayerController player in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
-                if (player.IsSpawned && player.IsOwner) return player;
+                if (player.IsLocalHuman) return player;
             return null;
         }
     }

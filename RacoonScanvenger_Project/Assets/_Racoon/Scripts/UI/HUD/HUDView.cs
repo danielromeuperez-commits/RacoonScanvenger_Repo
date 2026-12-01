@@ -122,6 +122,10 @@ namespace Racoon.UI.HUD
         public bool reactions;
         public PlayerView player1 = new();
         public PlayerView player2 = new();
+        [Tooltip("Partidas locales de 3-4 jugadores. Vacíos: se montan solos copiando P1 (abajo a la izquierda) y P2 " +
+                 "(abajo a la derecha) del propio prefab al empezar una partida de 3-4.")]
+        public PlayerView player3 = new();
+        public PlayerView player4 = new();
         public TimerView timer = new();
 
         [Header("Sonido (pendiente: arrastra los clips cuando los haya)")]
@@ -131,7 +135,104 @@ namespace Racoon.UI.HUD
         [Tooltip("SFX cuando la ruleta se para en el ítem que te toca: «ding» / campanita alegre.")]
         public SfxCue rouletteStopSfx = new();
 
-        public PlayerView Player(int player) => player == 1 ? player1 : player2;
+        public PlayerView Player(int player) => player switch
+        {
+            1 => player1,
+            2 => player2,
+            3 => player3,
+            _ => player4,
+        };
+
+        /// <summary>
+        /// Deja listos los marcadores hasta <paramref name="count"/> jugadores (3-4). Los que falten se copian del
+        /// arte ya montado de P1/P2 (el mismo prefab: mismas piezas, animaciones y tintes) y se colocan en las esquinas
+        /// de abajo, en espejo vertical. Devuelve cuántos hay listos.
+        /// </summary>
+        public int EnsurePlayerViews(int count)
+        {
+            int ready = 2;
+            for (int n = 3; n <= Mathf.Min(count, 4); n++)
+            {
+                PlayerView target = Player(n);
+                if (target.root == null)
+                {
+                    PlayerView source = Player(n - 2);
+                    if (source.root == null) break;
+                    target = CloneBelow(source, n);
+                    if (n == 3) player3 = target;
+                    else player4 = target;
+                }
+                ready = n;
+            }
+            if (colors) colors.Apply();
+            return ready;
+        }
+
+        PlayerView CloneBelow(PlayerView source, int number)
+        {
+            RectTransform sourceRoot = source.root;
+            var copy = (RectTransform)Instantiate(sourceRoot.gameObject, sourceRoot.parent).transform;
+            copy.name = $"P{number}";
+            copy.SetSiblingIndex(sourceRoot.GetSiblingIndex() + 1);
+            // Espejo vertical: la misma distancia al borde de abajo que el original al de arriba.
+            copy.anchorMin = new Vector2(sourceRoot.anchorMin.x, 1f - sourceRoot.anchorMax.y);
+            copy.anchorMax = new Vector2(sourceRoot.anchorMax.x, 1f - sourceRoot.anchorMin.y);
+            copy.pivot = new Vector2(sourceRoot.pivot.x, 1f - sourceRoot.pivot.y);
+            copy.anchoredPosition = new Vector2(sourceRoot.anchoredPosition.x, -sourceRoot.anchoredPosition.y);
+
+            var view = new PlayerView();
+            foreach (var field in typeof(PlayerView).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+                field.SetValue(view, Remap(field.GetValue(source), field.FieldType, sourceRoot, copy));
+
+            foreach (var tint in copy.GetComponentsInChildren<HUDTint>(true)) tint.player = number;
+            // El retrato en vivo es de P1/P2 (su RenderTexture): la copia usa la ilustración.
+            if (view.liveIllustration)
+            {
+                view.liveIllustration.texture = null;
+                view.liveIllustration.enabled = false;
+            }
+            return view;
+        }
+
+        // Cada referencia del original apunta a la pieza equivalente de la copia (mismo camino de hijos).
+        static object Remap(object value, Type type, Transform from, Transform to)
+        {
+            if (typeof(UnityEngine.Object).IsAssignableFrom(type)) return RemapObject(value as UnityEngine.Object, from, to);
+            if (type.IsArray && typeof(UnityEngine.Object).IsAssignableFrom(type.GetElementType()) && value is Array array)
+            {
+                Array result = Array.CreateInstance(type.GetElementType(), array.Length);
+                for (int i = 0; i < array.Length; i++) result.SetValue(RemapObject(array.GetValue(i) as UnityEngine.Object, from, to), i);
+                return result;
+            }
+            return value;
+        }
+
+        static UnityEngine.Object RemapObject(UnityEngine.Object value, Transform from, Transform to)
+        {
+            if (!value) return value;
+            Transform original = value is GameObject go ? go.transform : value is Component c ? c.transform : null;
+            if (original == null) return value;
+
+            var path = new System.Collections.Generic.List<int>();
+            Transform walk = original;
+            while (walk != null && walk != from)
+            {
+                path.Add(walk.GetSiblingIndex());
+                walk = walk.parent;
+            }
+            if (walk == null) return value; // fuera del marcador: se comparte
+
+            Transform mapped = to;
+            for (int i = path.Count - 1; i >= 0 && mapped != null; i--)
+                mapped = path[i] < mapped.childCount ? mapped.GetChild(path[i]) : null;
+            if (mapped == null) return null;
+            if (value is GameObject) return mapped.gameObject;
+
+            Component[] originals = original.GetComponents(value.GetType());
+            Component[] copies = mapped.GetComponents(value.GetType());
+            int index = Array.IndexOf(originals, value);
+            return index >= 0 && index < copies.Length ? copies[index] : null;
+        }
 
         /// <summary>Escribe el tiempo en el texto blanco y en sus dos sombras.</summary>
         public void SetTimeText(string value)

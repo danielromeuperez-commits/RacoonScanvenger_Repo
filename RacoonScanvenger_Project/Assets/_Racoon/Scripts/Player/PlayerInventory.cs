@@ -170,6 +170,27 @@ namespace Racoon.Player
             return true;
         }
 
+        /// <summary>
+        /// Quita <paramref name="item"/> del inventario esté donde esté (equipado o no). Si era el equipado, equipa el
+        /// siguiente como al gastarlo. false si no lo llevaba. Lo usan las palomitas al pasar de mano o explotar.
+        /// </summary>
+        public bool ServerRemoveItem(ItemData item)
+        {
+            if (!IsServer || item == null) return false;
+
+            int id = database.GetId(item);
+            int slot = id >= 0 ? items.IndexOf(id) : -1;
+            if (slot < 0) return false;
+
+            int equipped = equippedSlot.Value;
+            items.RemoveAt(slot);
+
+            if (items.Count == 0) equippedSlot.Value = NoSlot;
+            else if (equipped == slot) equippedSlot.Value = autoEquipNextAfterUse ? slot % items.Count : NoSlot;
+            else if (equipped > slot) equippedSlot.Value = equipped - 1;
+            return true;
+        }
+
         /// <summary>Quita el objeto equipado del inventario y lo devuelve (null si no había).</summary>
         public ItemData ServerConsumeEquipped()
         {

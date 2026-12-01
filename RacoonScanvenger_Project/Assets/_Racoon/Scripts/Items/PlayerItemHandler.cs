@@ -65,6 +65,8 @@ namespace Racoon.Player
         [SerializeField] Color arcColor = Color.white;
         [Tooltip("Color del arco al soltarlo detrás.")]
         [SerializeField] Color arcBehindColor = new(1f, 0.6f, 0.2f);
+        [Tooltip("Color del arco y del anillo cuando la asistencia del mando se engancha a un rival.")]
+        [SerializeField] Color arcLockedColor = new(1f, 0.32f, 0.25f);
 
         [Header("Sonido (pendiente: arrastra los clips cuando los haya)")]
         [Tooltip("SFX al CAMBIAR de objeto: «swish» corto de meter una cosa en la mochila y sacar otra. Lo oyen todos, sale del jugador.")]
@@ -404,9 +406,11 @@ namespace Racoon.Player
             bool landed = false;
             Vector3 landing = start, landingNormal = Vector3.up;
 
+            Vector3 gravity = Physics.gravity * effect.ThrowGravityScale;
+
             for (float t = ArcStep; t <= ArcMaxTime; t += ArcStep)
             {
-                Vector3 point = start + velocity * t + 0.5f * t * t * Physics.gravity;
+                Vector3 point = start + velocity * t + 0.5f * t * t * gravity;
 
                 if (Physics.Linecast(previous, point, out RaycastHit hit, arcGroundMask, QueryTriggerInteraction.Ignore) &&
                     hit.collider.GetComponentInParent<PlayerController>() != controller)
@@ -422,7 +426,9 @@ namespace Racoon.Player
                 previous = point;
             }
 
-            Color color = behind ? arcBehindColor : arcColor;
+            // Enganchado a un rival (asistencia del mando): otro color y el anillo late más grande.
+            bool locked = atTarget && controller.AimAssistTarget != null;
+            Color color = behind ? arcBehindColor : locked ? arcLockedColor : arcColor;
             Color outline = new(0.12f, 0.1f, 0.18f);
             PlaceDots(color, outline);
 
@@ -433,7 +439,7 @@ namespace Racoon.Player
                 landingRing.Transform.SetPositionAndRotation(
                     landing + landingNormal * 0.02f,
                     Quaternion.FromToRotation(Vector3.up, landingNormal));
-                float beat = 1f + 0.1f * Mathf.Sin(Time.time * 10f);
+                float beat = locked ? 1.35f + 0.18f * Mathf.Sin(Time.time * 16f) : 1f + 0.1f * Mathf.Sin(Time.time * 10f);
                 landingRing.Transform.localScale = Vector3.one * landingRingRadius * beat;
                 landingRing.Colors(color, Color.Lerp(color, Color.white, 0.5f), outline);
             }

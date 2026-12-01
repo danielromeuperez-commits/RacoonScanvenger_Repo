@@ -1,11 +1,14 @@
-using System.Collections;
+using Racoon.Feedback.Vibration;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
+/// <summary>
+/// Vibración del "último mando usado" (menús, cosas sin jugador). Para gameplay usa PlayerRumble / Haptics con el
+/// jugador, que vibra el mando correcto. Ahora pasa por <see cref="Haptics"/> (mezcla, DualSense por Bluetooth...).
+/// </summary>
 public class VibrationManager : MonoBehaviour
 {
     public static VibrationManager Instance;
-    private Coroutine currentRumbleCoroutine;
 
     private void Awake()
     {
@@ -19,49 +22,17 @@ public class VibrationManager : MonoBehaviour
         }
     }
 
+    static Gamepad Target => Gamepad.current ?? (Gamepad.all.Count > 0 ? Gamepad.all[0] : null);
+
     public void Rumble(float lowFrequency, float highFrequency, float duration)
     {
-        if (currentRumbleCoroutine != null)
-        {
-            StopCoroutine(currentRumbleCoroutine);
-        }
-        currentRumbleCoroutine = StartCoroutine(RumbleRoutine(lowFrequency, highFrequency, duration));
-    }
-
-    private IEnumerator RumbleRoutine(float lowFrequency, float highFrequency, float duration)
-    {
-        if (Gamepad.all.Count == 0)
-            yield break;
-
-        Gamepad gamepad = Gamepad.current ?? Gamepad.all[0];
-        gamepad.SetMotorSpeeds(lowFrequency, highFrequency);
-
-        yield return new WaitForSeconds(duration);
-
-        gamepad.SetMotorSpeeds(0f, 0f);
-        currentRumbleCoroutine = null;
+        Gamepad gamepad = Target;
+        if (gamepad != null) Haptics.Rumble(gamepad, lowFrequency, highFrequency, duration);
     }
 
     public void StopRumble()
     {
-        if (currentRumbleCoroutine != null)
-        {
-            StopCoroutine(currentRumbleCoroutine);
-            currentRumbleCoroutine = null;
-        }
-
-        Gamepad gamepad = Gamepad.current;
-        if (gamepad != null)
-        {
-            gamepad.SetMotorSpeeds(0f, 0f);
-        }
-        else if (Gamepad.all.Count > 0)
-        {
-            // Por si acaso hay varios mandos conectados
-            foreach (var pad in Gamepad.all)
-            {
-                pad.SetMotorSpeeds(0f, 0f);
-            }
-        }
+        foreach (Gamepad pad in Gamepad.all)
+            Haptics.For(pad)?.StopAll();
     }
 }

@@ -1,4 +1,4 @@
-using Racoon.Cameras;
+﻿using Racoon.Cameras;
 using Racoon.Items;
 using System;
 using System.Security.Cryptography;
@@ -123,6 +123,22 @@ namespace Racoon.Player
         [SerializeField, Min(0f)] float aimTargetMinDistance = 1.3f;
         [Tooltip("Mando: metros por segundo a los que el stick derecho mueve el punto de caída (bajo = más control).")]
         [SerializeField, Min(0.1f)] float aimStickSpeed = 4f;
+
+        [Header("Asistencia al apuntar con mando")]
+        [Tooltip("Mando: al empezar a apuntar, si hay un rival al alcance delante (dentro de este ángulo a cada lado), el punto sale ya encima de él. 0 = desactivado.")]
+        [SerializeField, Range(0f, 180f)] float aimAssistStartAngle = 70f;
+        [Tooltip("Mando: a menos de estos metros de un rival, el punto de caída se va hacia él (imán).")]
+        [SerializeField, Min(0f)] float aimAssistRadius = 2.2f;
+        [Tooltip("Mando: a menos de estos metros, el punto queda clavado en el rival (imán al máximo).")]
+        [SerializeField, Min(0f)] float aimAssistSnapRadius = 0.8f;
+        [Tooltip("Mando: cuánto tira el imán (0 = nada, 1 = lo pone justo encima).")]
+        [SerializeField, Range(0f, 1f)] float aimAssistStrength = 0.9f;
+        [Tooltip("Mando: velocidad del stick encima de un rival (fracción de Aim Stick Speed): frena para no pasarse.")]
+        [SerializeField, Range(0.05f, 1f)] float aimAssistFriction = 0.45f;
+        [Tooltip("Mando: con un rival enganchado, el punto le sigue cuando se mueve.")]
+        [SerializeField] bool aimAssistFollow = true;
+        [Tooltip("Mando: segundos que tarda el punto en ir hacia donde lo lleva el imán (suaviza los saltos).")]
+        [SerializeField, Min(0f)] float aimAssistSmoothing = 0.06f;
 
         [Header("Autoapuntado de golpe y de recoger")]
         [Tooltip("Al soltar el golpe, gira hacia el rival más cercano dentro de este alcance (m). 0 = desactivado.")]
@@ -298,8 +314,122 @@ namespace Racoon.Player
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Owner);
 
-        /// <summary>El jugador controlado en esta máquina (null hasta que spawnea).</summary>
+        /// <summary>
+        /// El jugador controlado en esta máquina (null hasta que spawnea). En las partidas locales, la primera persona
+        /// (P1); los demás jugadores de esta máquina están en <see cref="LocalPlayers"/>.
+        /// </summary>
         public static PlayerController Local { get; private set; }
+
+        static readonly System.Collections.Generic.List<PlayerController> localPlayers = new();
+        /// <summary>Todos los jugadores que mueve esta máquina (personas e IA). En online, solo el propio.</summary>
+        public static System.Collections.Generic.IReadOnlyList<PlayerController> LocalPlayers => localPlayers;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetLocalStatics()
+        {
+            Local = null;
+            localPlayers.Clear();
+        }
+
+        /// <summary>Congela o devuelve el control a todos los jugadores de esta máquina (cuenta atrás, pausa, final).</summary>
+        public static void SetLocalInputEnabled(bool enabled)
+        {
+            foreach (PlayerController player in localPlayers)
+                if (player != null && player.input != null) player.input.SetInputEnabled(enabled);
+        }
+
+        // ---- Partidas locales (un solo equipo con varios jugadores) ----
+
+        int localSlot = -1;
+        bool isAI;
+
+        /// <summary>
+        /// Partida local: hueco del jugador (0 = P1) y si lo lleva la IA; si es una persona, su dispositivo
+        /// (null = cambia al último dispositivo usado, como en online). Solo servidor, ANTES de Spawn.
+        /// </summary>
+        public void ConfigureLocal(int slot, bool ai, UnityEngine.InputSystem.InputDevice device)
+        {
+            localSlot = slot;
+            isAI = ai;
+            if (input == null) input = GetComponent<PlayerInputHandler>();
+            if (ai) input.ConfigureAI();
+            else if (device != null) input.ConfigureFixedDevice(device);
+            if (ai && !TryGetComponent(out PlayerAIBrain _)) gameObject.AddComponent<PlayerAIBrain>();
+        }
+
+        /// <summary>
+        /// La persona de esta máquina más cercana a <paramref name="position"/> (multijugador local: los avisos del
+        /// mundo, como «mantén para vender», son para quien está al lado). Null si no hay ninguna.
+        /// </summary>
+        public static PlayerController NearestLocalHuman(Vector3 position)
+        {
+            PlayerController best = null;
+            float bestDistance = float.MaxValue;
+            foreach (PlayerController player in localPlayers)
+            {
+                if (player == null || !player.IsLocalHuman) continue;
+                float distance = (player.transform.position - position).sqrMagnitude;
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = player;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>Hay más de una persona jugando en esta máquina.</summary>
+        public static bool HasSeveralLocalHumans
+        {
+            get
+            {
+                int count = 0;
+                foreach (PlayerController player in localPlayers)
+                    if (player != null && player.IsLocalHuman && ++count > 1) return true;
+                return false;
+            }
+        }
+
+        /// <summary>Lo lleva la IA.</summary>
+        public bool IsAI => isAI;
+        /// <summary>Hueco en la partida local (0 = P1). -1 en online.</summary>
+        public int LocalSlot => localSlot;
+
+        /// <summary>
+        /// Identidad del jugador en la partida: en online su OwnerClientId; en local (todos son del host) su hueco.
+        /// Úsalo en lugar de OwnerClientId para saber «quién» es (neveras, ganador...).
+        /// </summary>
+        public ulong PlayerKey => localSlot >= 0 ? (ulong)localSlot : OwnerClientId;
+
+        /// <summary>Lo controla una persona sentada en esta máquina (no la IA ni otro equipo).</summary>
+        public bool IsLocalHuman => IsSpawned && IsOwner && !isAI;
+
+        /// <summary>
+        /// Los efectos de cámara/pantalla PERSONALES de este jugador (golpes, correr, tomatazo, llamas...) se ven en
+        /// esta pantalla: es una persona de esta máquina y no comparte pantalla con otras. En el multijugador local
+        /// en una pantalla nunca: ahí solo se ven los efectos que afectan a todos (tiempo, eventos, final).
+        /// </summary>
+        public bool OwnsScreenEffects => IsLocalHuman && !Racoon.Network.GameSession.SharedScreen;
+
+        /// <summary>
+        /// Lo contrario de GetCameraRelativeDirection: el stick que mueve hacia <paramref name="worldDirection"/>
+        /// con la cámara actual (lo usa la IA).
+        /// </summary>
+        public Vector2 MoveInputFor(Vector3 worldDirection)
+        {
+            worldDirection.y = 0f;
+            if (worldDirection.sqrMagnitude < 0.0001f) return Vector2.zero;
+            worldDirection.Normalize();
+            if (cameraTransform == null && Camera.main != null) cameraTransform = Camera.main.transform;
+            if (cameraTransform == null) return new Vector2(worldDirection.x, worldDirection.z);
+            Vector3 forward = Vector3.ProjectOnPlane(cameraTransform.forward, Vector3.up);
+            if (forward.sqrMagnitude < 0.01f) forward = Vector3.ProjectOnPlane(cameraTransform.up, Vector3.up);
+            forward.Normalize();
+            Vector3 right = Vector3.Cross(Vector3.up, forward);
+            Vector2 move = new(Vector3.Dot(worldDirection, right), Vector3.Dot(worldDirection, forward));
+            // Con el hongo los controles van al revés: la IA también lo compensa.
+            return invertedTimer > 0f ? -move : move;
+        }
         public static event Action<PlayerController> LocalPlayerSpawned;
         /// <summary>Aparece cualquier jugador (local o no), en todas las máquinas.</summary>
         public static event Action<PlayerController> AnySpawned;
@@ -384,6 +514,18 @@ namespace Racoon.Player
         public MechKind CarriedMech => (MechKind)carriedMech.Value;
         public bool IsCarryingMech => carriedMech.Value != 0;
 
+        // Chile (invulnerable) y hongo (controles invertidos): hasta cuándo, en reloj del servidor. Los escribe el
+        // servidor; así los efectos (ItemStatusAura) y el HUD lo saben en todas las máquinas.
+        readonly NetworkVariable<double> chiliEndTime = new(0);
+        readonly NetworkVariable<double> controlsInvertedEndTime = new(0);
+
+        /// <summary>Segundos que le quedan al chile (invulnerable). Todas las máquinas.</summary>
+        public float ChiliRemaining => IsSpawned ? Mathf.Max(0f, (float)(chiliEndTime.Value - NetworkManager.ServerTime.Time)) : 0f;
+        public bool IsChiliActive => ChiliRemaining > 0f;
+        /// <summary>Segundos que le quedan con los controles invertidos (hongo). Todas las máquinas.</summary>
+        public float ControlsInvertedRemaining =>
+            IsSpawned ? Mathf.Max(0f, (float)(controlsInvertedEndTime.Value - NetworkManager.ServerTime.Time)) : 0f;
+
         /// <summary>Solo servidor.</summary>
         public void ServerSetCarriedMech(MechKind kind)
         {
@@ -396,11 +538,23 @@ namespace Racoon.Player
         /// <summary>Mantiene Apuntar con un objeto que se lanza: el stick mueve el punto de caída. Solo tiene sentido en el dueño.</summary>
         public bool IsAimingTarget => aimingTarget;
         /// <summary>Punto de caída elegido (la altura la pone quien lanza, según el suelo). Solo tiene sentido en el dueño.</summary>
-        public Vector3 AimTarget => transform.position + aimTargetOffset;
+        public Vector3 AimTarget => transform.position + AimOffset;
+        /// <summary>Rival al que se engancha la asistencia del mando ahora mismo (null = ninguno). Solo tiene sentido en el dueño.</summary>
+        public PlayerController AimAssistTarget => aimingTarget ? aimMagnetTarget : null;
+
+        // Punto que se usa de verdad: el del stick, o el que lleva el imán si hay rival enganchado.
+        Vector3 AimOffset => aimMagnetTarget != null ? aimAssistedOffset : aimTargetOffset;
         /// <summary>Radio del círculo hasta el que llega el punto de caída. Solo tiene sentido en el dueño.</summary>
         public float AimTargetRange => aimTargetRange;
 
         public bool ventilationLocked;
+
+        /// <summary>
+        /// Solo dueño. Si devuelve true, el botón de objeto lo ha gastado otra cosa y no se usa el objeto equipado
+        /// (p. ej. AntifasCloak: estando invisible, ese botón roba al rival cercano).
+        /// </summary>
+        public Func<bool> UseItemOverride;
+
         public PlayerInventory Inventory => inventory;
         public PlayerInputHandler InputHandler => input;
 
@@ -435,6 +589,9 @@ namespace Racoon.Player
         float infiniteDashDuration;
         // Solo servidor: hasta cuándo dura la bebida energética.
         float serverEnergyEndTime = -1f;
+        // Dueño: segundos que le quedan de chile (invulnerable) y de controles invertidos (hongo).
+        float chiliTimer;
+        float invertedTimer;
 
         bool itemRecoveryRequired;
         float itemRecoveryProgress;
@@ -447,6 +604,12 @@ namespace Racoon.Player
         bool aimingTarget;
         Vector3 aimTargetOffset;
         float aimTargetRange;
+        // Asistencia del mando: rival enganchado, dónde estaba el frame anterior y punto final tras el imán.
+        PlayerController aimMagnetTarget;
+        Vector3 aimMagnetLastPosition, aimLastPlayerPosition;
+        Vector3 aimAssistedOffset;
+        Vector3 aimAssistedVelocity;
+        float aimMagnetPull;
         // Autoapuntado de golpe/recoger: mira hacia aquí mientras dura el temporizador.
         Vector3 aimAssistDirection;
         float aimAssistTimer;
@@ -494,6 +657,8 @@ namespace Racoon.Player
         public Vector3 ObservedVelocity => observedVelocity;
 
         bool IsInAction => actionTimer > 0f;
+        // Stick de movimiento; con el hongo, al revés (también el dash y el autoapuntado, que lo leen).
+        Vector2 MoveInput => invertedTimer > 0f ? -input.Move : input.Move;
         // Solo en el dueño (el estado lo escribe él, así que su copia siempre está al día).
         bool IsStunned => IsInAction && State.IsStun();
         bool IsDashing => IsInAction && State == PlayerState.Dash;
@@ -523,10 +688,12 @@ namespace Racoon.Player
                 Debug.LogWarning("Falta NetworkRigidbody con 'Use Rigid Body For Motion' activado.", this);
 
             input.SetInputEnabled(IsOwner);
+            if (IsOwner && !localPlayers.Contains(this)) localPlayers.Add(this);
             AnySpawned?.Invoke(this);
             if (!IsOwner) return;
 
-            Local = this;
+            // La IA no es «el jugador local»; de las personas, la del hueco más bajo (P1).
+            if (!isAI && (Local == null || !Local.IsSpawned || Local.localSlot > localSlot)) Local = this;
             stamina = maxStamina;
             staminaNormalized.Value = 1f;
             input.InteractPressed += OnInteractPressed;
@@ -534,7 +701,7 @@ namespace Racoon.Player
             input.UsePressed += OnUsePressed;
             input.UseItemPressed += OnUseItemPressed;
             input.DashPressed += OnDashPressed;
-            LocalPlayerSpawned?.Invoke(this);
+            if (!isAI) LocalPlayerSpawned?.Invoke(this);
         }
 
         public override void OnNetworkDespawn()
@@ -542,6 +709,7 @@ namespace Racoon.Player
             netState.OnValueChanged -= OnNetStateChanged;
             TargetGroupRegistry.Unregister(transform);
             input.SetInputEnabled(false);
+            localPlayers.Remove(this);
 
             if (!IsOwner) return;
             input.InteractPressed -= OnInteractPressed;
@@ -641,6 +809,8 @@ namespace Racoon.Player
                 }
             }
             if (punchCooldownTimer > 0f) punchCooldownTimer -= dt;
+            if (chiliTimer > 0f) chiliTimer -= dt;
+            if (invertedTimer > 0f) invertedTimer -= dt;
             if (recoveryDashLockTimer > 0f) recoveryDashLockTimer -= dt;
             if (recoveryInvulnerabilityTimer > 0f) recoveryInvulnerabilityTimer -= dt;
             UpdateItemRecovery(dt);
@@ -660,10 +830,10 @@ namespace Racoon.Player
 
             UpdateInvulnerability();
 
-            Vector2 move = input.Move;
+            Vector2 move = MoveInput;
             // Saqueando una nevera (LootPoint exclusiva) se queda quieto mientras mantiene: así no se abren y cierran
             // las puertas de varias a la vez.
-            if (input.InteractHeld && LootPoint.IsInUseBy(OwnerClientId)) move = Vector2.zero;
+            if (input.InteractHeld && LootPoint.IsInUseBy(PlayerKey)) move = Vector2.zero;
             bool hasMoveInput = move.sqrMagnitude > moveDeadzone * moveDeadzone;
             // El puñetazo va por el tren superior (capa UpperBody): las piernas siguen andando o corriendo.
             bool upperBodyAction = IsInAction && State == PlayerState.Punch;
@@ -693,7 +863,7 @@ namespace Racoon.Player
                 Vector3 moveDirection = desiredDirection;
 
                 // Apuntando a mano: se mueve libremente pero mira hacia el punto de caída.
-                if (aimingTarget && aimTargetOffset.sqrMagnitude > 0.01f) desiredDirection = aimTargetOffset.normalized;
+                if (aimingTarget && AimOffset.sqrMagnitude > 0.01f) desiredDirection = AimOffset.normalized;
                 // Recién enganchado por el autoapuntado: sigue mirando al objetivo un momento.
                 else if (aimAssistTimer > 0f) desiredDirection = aimAssistDirection;
 
@@ -808,7 +978,7 @@ namespace Racoon.Player
             ItemRecoveryFinished?.Invoke();
 
             // Parar el sonido del plátano/mareo en el momento exacto en que te levantas con éxito
-            if (IsOwner && AudioManager.Instance != null && AudioManager.Instance.sfxSource != null)
+            if (IsLocalHuman && AudioManager.Instance != null && AudioManager.Instance.sfxSource != null)
             {
                 AudioManager.Instance.sfxSource.Stop();
                 AudioManager.Instance.sfxSource.clip = null;
@@ -827,7 +997,7 @@ namespace Racoon.Player
                 CancelPunchCharge();
                 return;
             }
-            if (IsOwner && AudioManager.Instance != null)
+            if (IsLocalHuman && AudioManager.Instance != null)
             {
                 AudioManager.Instance.PlaySFX(26);
             }
@@ -851,7 +1021,7 @@ namespace Racoon.Player
             chargingPunch = false;
             punchChargeTimer = 0f;
             SetChargingPunchReplicated(false);
-            if (IsOwner && AudioManager.Instance != null && AudioManager.Instance.sfxSource != null)
+            if (IsLocalHuman && AudioManager.Instance != null && AudioManager.Instance.sfxSource != null)
             {
                 AudioManager.Instance.sfxSource.Stop();
             }
@@ -917,8 +1087,19 @@ namespace Racoon.Player
                     aimingTarget = true;
                     aimTargetOffset = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized *
                                       Mathf.Min(aimTargetStartDistance, aimTargetRange);
+                    ClearAimMagnet();
+                    // Mando: si hay un rival delante al alcance, el punto empieza encima de él.
+                    if (!input.UsingMouse && TryFindAimStartTarget(equipped, out PlayerController startVictim))
+                    {
+                        aimTargetOffset = ClampAimOffset(PredictAimPoint(equipped, startVictim) - transform.position);
+                        aimMagnetTarget = startVictim;
+                        aimMagnetLastPosition = startVictim.transform.position;
+                        aimAssistedOffset = aimTargetOffset;
+                        aimMagnetPull = 1f;
+                    }
+                    aimLastPlayerPosition = transform.position;
                 }
-                if (aimingTarget) UpdateManualAimPoint(dt);
+                if (aimingTarget) UpdateManualAimPoint(dt, equipped);
                 return;
             }
 
@@ -932,18 +1113,20 @@ namespace Racoon.Player
 
             aimingItem = false;
             aimingTarget = false;
+            ClearAimMagnet();
             CancelRecoveryInvulnerability();
             StartAction(PlayerState.UseItem, useItemDuration);
             UseItemRpc(false, hasTarget, target);
         }
 
         // Ratón: el punto bajo el cursor (en el plano de los pies). Mando: el stick derecho marca dirección y distancia.
-        void UpdateManualAimPoint(float dt)
+        void UpdateManualAimPoint(float dt, ItemData item)
         {
             Vector3 offset = aimTargetOffset;
 
             if (input.UsingMouse)
             {
+                ClearAimMagnet();
                 Camera cam = Camera.main;
                 if (cam != null)
                 {
@@ -952,18 +1135,142 @@ namespace Racoon.Player
                     if (ground.Raycast(ray, out float enter))
                         offset = Vector3.ProjectOnPlane(ray.GetPoint(enter) - transform.position, Vector3.up);
                 }
-            }
-            else
-            {
-                // El stick mueve el punto poco a poco (no lo coloca donde apunta): más control.
-                Vector2 stick = input.AimStick;
-                if (stick.sqrMagnitude > moveDeadzone * moveDeadzone)
-                    offset += GetCameraRelativeDirection(stick) * (aimStickSpeed * dt);
+                aimTargetOffset = ClampAimOffset(offset);
+                return;
             }
 
+            // Rival enganchado: si se mueve, el punto se mueve con él (el stick corrige encima).
+            if (aimMagnetTarget != null && aimAssistFollow && IsAimAssistCandidate(aimMagnetTarget))
+            {
+                Vector3 moved = aimMagnetTarget.transform.position - aimMagnetLastPosition;
+                Vector3 selfMoved = transform.position - aimLastPlayerPosition;
+                offset += Vector3.ProjectOnPlane(moved - selfMoved, Vector3.up);
+            }
+
+            // El stick mueve el punto poco a poco (no lo coloca donde apunta): más control.
+            // Encima de un rival va más lento, para no pasarse de largo.
+            Vector2 stick = input.AimStick;
+            if (stick.sqrMagnitude > moveDeadzone * moveDeadzone)
+            {
+                float speed = aimStickSpeed * (aimMagnetTarget != null ? Mathf.Lerp(1f, aimAssistFriction, aimMagnetPull) : 1f);
+                offset += GetCameraRelativeDirection(stick) * (speed * dt);
+            }
+
+            aimTargetOffset = ClampAimOffset(offset);
+            UpdateAimMagnet(dt, item);
+            aimLastPlayerPosition = transform.position;
+        }
+
+        Vector3 ClampAimOffset(Vector3 offset)
+        {
+            offset = Vector3.ProjectOnPlane(offset, Vector3.up);
             float distance = offset.magnitude;
-            if (distance < 0.01f) return;
-            aimTargetOffset = offset / distance * Mathf.Clamp(distance, Mathf.Min(aimTargetMinDistance, aimTargetRange), aimTargetRange);
+            if (distance < 0.01f) return aimTargetOffset;
+            return offset / distance * Mathf.Clamp(distance, Mathf.Min(aimTargetMinDistance, aimTargetRange), aimTargetRange);
+        }
+
+        // Imán: busca el rival (donde estará al caer) más cerca del punto del stick y tira del punto hacia él.
+        void UpdateAimMagnet(float dt, ItemData item)
+        {
+            PlayerController previous = aimMagnetTarget;
+            PlayerController best = null;
+            Vector3 bestPoint = default;
+            float bestDistance = float.MaxValue;
+            Vector3 raw = transform.position + aimTargetOffset;
+
+            if (aimAssistRadius > 0f && aimAssistStrength > 0f)
+            {
+                foreach (PlayerController other in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+                {
+                    if (!IsAimAssistCandidate(other)) continue;
+                    Vector3 point = PredictAimPoint(item, other);
+                    float distance = Vector3.ProjectOnPlane(point - raw, Vector3.up).magnitude;
+                    // El que ya estaba enganchado aguanta un poco más (no salta entre dos rivales juntos).
+                    float radius = other == previous ? aimAssistRadius * 1.25f : aimAssistRadius;
+                    if (distance > radius || distance >= bestDistance) continue;
+                    best = other;
+                    bestPoint = point;
+                    bestDistance = distance;
+                }
+            }
+
+            if (best == null)
+            {
+                ClearAimMagnet();
+                return;
+            }
+
+            if (best != previous)
+            {
+                // Recién enganchado: el suavizado sale desde el punto que se veía, sin saltos.
+                aimAssistedOffset = previous != null ? aimAssistedOffset : aimTargetOffset;
+                aimAssistedVelocity = Vector3.zero;
+            }
+            aimMagnetTarget = best;
+            aimMagnetLastPosition = best.transform.position;
+
+            float snap = Mathf.Min(aimAssistSnapRadius, aimAssistRadius);
+            // Curva cúbica: tira fuerte casi hasta el borde y se apaga rápido al final (sin saltos).
+            float edge = Mathf.InverseLerp(snap, aimAssistRadius, bestDistance);
+            float pull = 1f - edge * edge * edge;
+            aimMagnetPull = pull;
+            Vector3 wanted = ClampAimOffset(Vector3.Lerp(aimTargetOffset, bestPoint - transform.position, pull * aimAssistStrength));
+            aimAssistedOffset = aimAssistSmoothing > 0f
+                ? Vector3.SmoothDamp(aimAssistedOffset, wanted, ref aimAssistedVelocity, aimAssistSmoothing, Mathf.Infinity, dt)
+                : wanted;
+        }
+
+        void ClearAimMagnet()
+        {
+            aimMagnetTarget = null;
+            aimAssistedVelocity = Vector3.zero;
+        }
+
+        bool IsAimAssistCandidate(PlayerController other)
+        {
+            // A un rival invisible (Antifas) no se le ayuda a apuntar; tampoco fuera del alcance (con un poco de margen).
+            if (other == null || other == this || !other.IsSpawned || AntifasCloak.IsCloaked(other)) return false;
+            float reach = aimTargetRange + aimAssistRadius;
+            return Vector3.ProjectOnPlane(other.transform.position - transform.position, Vector3.up).sqrMagnitude <= reach * reach;
+        }
+
+        // Rival al alcance más centrado delante del jugador (para el punto de salida al empezar a apuntar).
+        bool TryFindAimStartTarget(ItemData item, out PlayerController victim)
+        {
+            victim = null;
+            if (aimAssistStartAngle <= 0f) return false;
+            Vector3 forward = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
+            float bestAngle = aimAssistStartAngle;
+
+            foreach (PlayerController other in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+            {
+                if (other == this || !other.IsSpawned || AntifasCloak.IsCloaked(other)) continue;
+                Vector3 offset = Vector3.ProjectOnPlane(other.transform.position - transform.position, Vector3.up);
+                if (offset.sqrMagnitude > aimTargetRange * aimTargetRange || offset.sqrMagnitude < 0.01f) continue;
+                float angle = Vector3.Angle(forward, offset);
+                if (angle > bestAngle) continue;
+                bestAngle = angle;
+                victim = other;
+            }
+            return victim != null;
+        }
+
+        // Dónde estará el rival cuando caiga el objeto (se adelanta según su velocidad).
+        // Intercepción: el tiempo de vuelo depende de la distancia y la distancia del tiempo; converge en pocas vueltas.
+        Vector3 PredictAimPoint(ItemData item, PlayerController victim)
+        {
+            Vector3 start = victim.transform.position;
+            Vector3 velocity = victim.ObservedVelocity;
+            Vector3 target = start;
+            if (item != null && item.Effect != null && velocity.sqrMagnitude > 0.01f)
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    if (!item.Effect.TryGetFlightTime(this, target, out float flightTime)) break;
+                    target = start + velocity * flightTime;
+                }
+            }
+            return target;
         }
 
         // Rival más cercano dentro del alcance (en horizontal), adelantándose a donde estará cuando caiga el objeto.
@@ -975,7 +1282,8 @@ namespace Racoon.Player
 
             foreach (PlayerController other in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
             {
-                if (other == this || !other.IsSpawned) continue;
+                // A un rival invisible (Antifas) no se le autoapunta.
+                if (other == this || !other.IsSpawned || AntifasCloak.IsCloaked(other)) continue;
                 Vector3 offset = Vector3.ProjectOnPlane(other.transform.position - transform.position, Vector3.up);
                 float sqr = offset.sqrMagnitude;
                 if (sqr > best) continue;
@@ -984,27 +1292,15 @@ namespace Racoon.Player
             }
 
             if (victim == null) return false;
-
-            // Intercepción: el tiempo de vuelo depende de la distancia y la distancia del tiempo; converge en pocas vueltas.
-            Vector3 start = victim.transform.position;
-            Vector3 velocity = victim.ObservedVelocity;
-            target = start;
-            if (item != null && item.Effect != null && velocity.sqrMagnitude > 0.01f)
-            {
-                for (int i = 0; i < 6; i++)
-                {
-                    if (!item.Effect.TryGetFlightTime(this, target, out float flightTime)) break;
-                    target = start + velocity * flightTime;
-                }
-            }
-
+            target = PredictAimPoint(item, victim);
             return true;
         }
 
         void UpdateInvulnerability()
         {
             // Derribado (o stun configurado como invulnerable) y al levantarse.
-            bool invulnerable = (IsStunned && stunInvulnerable) || recoveryInvulnerabilityTimer > 0f;
+            // El chile también: nada le hace daño mientras dura.
+            bool invulnerable = (IsStunned && stunInvulnerable) || recoveryInvulnerabilityTimer > 0f || chiliTimer > 0f;
             if (!invulnerable && IsDashing && invincibilityDuration > 0f)
             {
                 float elapsed = dashDuration - actionTimer;
@@ -1447,6 +1743,9 @@ namespace Racoon.Player
         {
             if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return;
 
+            // Algo se queda con la pulsación (invisible con el Antifas: robar).
+            if (UseItemOverride != null && UseItemOverride()) return;
+
             // Llevando un objeto mecánico, los de las cajas están guardados: no se pueden usar.
             if (IsCarryingMech) return;
 
@@ -1498,7 +1797,7 @@ namespace Racoon.Player
             if (Camera.main != null)
                 cameraTransform = Camera.main.transform;
 
-            Vector2 move = input.Move;
+            Vector2 move = MoveInput;
             Vector3 direction = move.sqrMagnitude > moveDeadzone * moveDeadzone
                 ? GetCameraRelativeDirection(move)
                 : Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
@@ -1672,7 +1971,7 @@ namespace Racoon.Player
         // Hacia donde quiere ir: el stick si lo empuja; si no, hacia donde mira.
         Vector3 AssistReferenceDirection()
         {
-            Vector2 move = input.Move;
+            Vector2 move = MoveInput;
             Vector3 direction = move.sqrMagnitude > moveDeadzone * moveDeadzone
                 ? GetCameraRelativeDirection(move)
                 : Vector3.ProjectOnPlane(transform.forward, Vector3.up);
@@ -1796,7 +2095,10 @@ namespace Racoon.Player
                 return;
             }
 
-            ItemData item = inventory.ServerConsumeEquipped();
+            // Algunos se quedan en la mano al usarlos (palomitas: se encienden y hay que pasarlas pegando).
+            ItemData item = equipped != null && equipped.Effect != null && !equipped.Effect.ConsumeOnUse
+                ? equipped
+                : inventory.ServerConsumeEquipped();
             if (item == null) return;
 
             if (hasTarget) item.ServerUseAt(this, target);
@@ -1814,7 +2116,7 @@ namespace Racoon.Player
             if (item != null)
             {
                 // El sonido del objeto equipado solo suena localmente para el dueño
-                if (IsOwner)
+                if (IsLocalHuman)
                 {
                     item.useSfx.Play(transform.position);
                     AudioManager.Instance.PlaySFX(22);
@@ -1938,6 +2240,8 @@ namespace Racoon.Player
             }
 
             if (duration <= 0f) return;
+            // Con el chile no le tumba nada (plátano, palomitas...).
+            if (IsChiliActive) return;
 
             ItemStunRpc(duration, slip);
         }
@@ -2020,7 +2324,7 @@ namespace Racoon.Player
         [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
         void EnergyDrinkRpc(float duration)
         {
-            if (IsOwner)
+            if (IsLocalHuman)
             {
                 AudioManager.Instance.PlaySFX(11);
             }
@@ -2031,6 +2335,79 @@ namespace Racoon.Player
             infiniteDashDuration = Mathf.Max(infiniteDashTimer, 0.01f);
             energyDrinkEndTime.Value = NetworkManager.ServerTime.Time + infiniteDashTimer;
             dashCooldownTimer = 0f;
+        }
+
+        /// <summary>
+        /// Solo servidor. Chile: invulnerable durante <paramref name="duration"/> segundos (puñetazos, objetos que
+        /// tumban, tomates y nubes de hongo no le afectan).
+        /// </summary>
+        public void ServerApplyChili(float duration)
+        {
+            if (!IsServer || duration <= 0f) return;
+            chiliEndTime.Value = System.Math.Max(chiliEndTime.Value, NetworkManager.ServerTime.Time + duration);
+            controlsInvertedEndTime.Value = 0;
+            ChiliRpc(duration);
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+        void ChiliRpc(float duration)
+        {
+            chiliTimer = Mathf.Max(chiliTimer, duration);
+            invertedTimer = 0f; // El chile también quita el mareo del hongo.
+            UpdateInvulnerability();
+        }
+
+        /// <summary>
+        /// Solo servidor. Hongo: controles de movimiento invertidos durante <paramref name="duration"/> segundos
+        /// (se renueva si ya los tenía). Con el chile no le afecta.
+        /// </summary>
+        public void ServerApplyInvertControls(float duration)
+        {
+            if (!IsServer || duration <= 0f || IsChiliActive) return;
+            controlsInvertedEndTime.Value = System.Math.Max(controlsInvertedEndTime.Value, NetworkManager.ServerTime.Time + duration);
+            InvertControlsRpc(duration);
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+        void InvertControlsRpc(float duration) => invertedTimer = Mathf.Max(invertedTimer, duration);
+
+        /// <summary>
+        /// Solo servidor. Golpe flojo de objeto (tomate): un empujón y un tambaleo corto (HitStun), sin tumbarlo, sin
+        /// machacar botones, sin contar para el combo y sin soltar loot. Lo esquivan los i-frames y el chile.
+        /// </summary>
+        public void ServerApplyItemKnock(Vector3 push, float stunDuration)
+        {
+            if (!IsServer || IsChiliActive || IsInvulnerable) return;
+            ItemKnockRpc(push, stunDuration);
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+        void ItemKnockRpc(Vector3 push, float stunDuration)
+        {
+            if (IsInvulnerable || itemRecoveryRequired) return;
+
+            knockbackVelocity = push;
+            moveVelocity = Vector3.zero;
+            punchHitTimer = -1f;
+            CancelPunchCharge();
+            aimingItem = false;
+
+            // Mira hacia de donde venía (la animación de golpe asume impacto frontal).
+            Vector3 facing = -push;
+            facing.y = 0f;
+            if (facing.sqrMagnitude > 0.0001f)
+            {
+                Quaternion rotation = Quaternion.LookRotation(facing.normalized, Vector3.up);
+                if (body.isKinematic) transform.rotation = rotation;
+                else body.rotation = rotation;
+            }
+
+            if (stunDuration > 0f)
+            {
+                stunInvulnerable = false;
+                pendingRecoveryInvulnerability = 0f;
+                StartAction(PlayerState.HitStun, stunDuration);
+            }
         }
 
         // ---------------- Recibir golpe ----------------
@@ -2102,7 +2479,7 @@ namespace Racoon.Player
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Owner)]
         void HitReactedRpc(ulong attackerObjectId, byte hitNumber, bool heavy, bool charged)
         {
-            if (IsOwner)
+            if (IsLocalHuman)
             {
                 if (heavy)
                 {
