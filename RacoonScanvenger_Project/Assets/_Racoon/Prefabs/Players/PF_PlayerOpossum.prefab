@@ -976,7 +976,7 @@ MonoBehaviour:
   hitValidationTolerance: 1.5
   hitMask:
     serializedVersion: 2
-    m_Bits: 384
+    m_Bits: 4480
   punchStaminaCost: 0.1
   punchMoveMultiplier: 1
   chargeThreshold: 0.2
@@ -987,6 +987,13 @@ MonoBehaviour:
   aimTargetStartDistance: 4
   aimTargetMinDistance: 1.3
   aimStickSpeed: 5.5
+  aimAssistStartAngle: 70
+  aimAssistRadius: 2.2
+  aimAssistSnapRadius: 0.8
+  aimAssistStrength: 0.9
+  aimAssistFriction: 0.45
+  aimAssistFollow: 1
+  aimAssistSmoothing: 0.06
   punchAssistRange: 2.2
   punchAssistAngle: 110
   interactAssistRange: 1.8
@@ -1253,6 +1260,7 @@ MonoBehaviour:
   landingRingRadius: 0.3
   arcColor: {r: 1, g: 1, b: 1, a: 1}
   arcBehindColor: {r: 1, g: 0.6, b: 0.2, a: 1}
+  arcLockedColor: {r: 1, g: 0.32, b: 0.25, a: 1}
   switchSfx:
     clips: []
     volume: 1

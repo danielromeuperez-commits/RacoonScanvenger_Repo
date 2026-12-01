@@ -2135,8 +2135,13 @@ namespace Racoon.Player
         {
             lastPunchCheckTime = Time.time;
             lastPunchConnected = false;
-            int count = Physics.OverlapSphereNonAlloc(PunchCenter, punchRadius, overlapBuffer, hitMask, QueryTriggerInteraction.Ignore);
+
+            int count = Physics.OverlapSphereNonAlloc(
+                PunchCenter, punchRadius, overlapBuffer,
+                hitMask, QueryTriggerInteraction.Ignore);
+
             bool playerChecked = false, bananaKicked = false;
+            bool dummyHit = false;
 
             for (int i = 0; i < count; i++)
             {
@@ -2148,6 +2153,21 @@ namespace Racoon.Player
                     {
                         bananaKicked = true;
                         KickBananaRpc(banana.NetworkObject);
+                        continue;
+                    }
+                }
+
+                // Golpear al saco de entrenamiento.
+                if (!dummyHit && IsServer)
+                {
+                    TrainingDummy dummy = overlapBuffer[i].GetComponentInParent<TrainingDummy>();
+
+                    if (dummy != null)
+                    {
+                        dummyHit = true;
+                        lastPunchConnected = true;
+
+                        dummy.Hit(transform.position);
                         continue;
                     }
                 }
