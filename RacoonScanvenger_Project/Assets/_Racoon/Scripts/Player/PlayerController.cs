@@ -1291,9 +1291,24 @@ namespace Racoon.Player
                 victim = other;
             }
 
-            if (victim == null) return false;
-            target = PredictAimPoint(item, victim);
-            return true;
+            bool found = victim != null;
+            if (found) target = PredictAimPoint(item, victim);
+
+            // En entrenamiento, el muñeco también es un objetivo del lanzamiento rápido.
+            // Compite por distancia con los rivales reales, pero no necesita PlayerController.
+            foreach (TrainingDummy dummy in FindObjectsByType<TrainingDummy>(FindObjectsSortMode.None))
+            {
+                if (!dummy.isActiveAndEnabled) continue;
+                Vector3 point = dummy.AimPosition;
+                Vector3 offset = Vector3.ProjectOnPlane(point - transform.position, Vector3.up);
+                float sqr = offset.sqrMagnitude;
+                if (sqr > best || (found && sqr >= best)) continue;
+                best = sqr;
+                target = point;
+                found = true;
+            }
+
+            return found;
         }
 
         void UpdateInvulnerability()
@@ -2145,6 +2160,23 @@ namespace Racoon.Player
 
             for (int i = 0; i < count; i++)
             {
+                // Golpear al muñeco de entrenamiento (efecto visual local).
+                TrainingDummy dummy = overlapBuffer[i].GetComponentInParent<TrainingDummy>();
+
+                if (dummy != null)
+                {
+                    if (!dummyHit)
+                    {
+                        dummyHit = true;
+                        lastPunchConnected = true;
+
+                        // El puñetazo cargado provoca un tambaleo más fuerte.
+                        dummy.Hit(transform.position, releasedPunchCharged);
+                    }
+
+                    continue;
+                }
+
                 // Un plátano en el suelo al alcance: sale volando (como mucho uno por golpe).
                 if (!bananaKicked)
                 {
@@ -2153,21 +2185,6 @@ namespace Racoon.Player
                     {
                         bananaKicked = true;
                         KickBananaRpc(banana.NetworkObject);
-                        continue;
-                    }
-                }
-
-                // Golpear al saco de entrenamiento.
-                if (!dummyHit && IsServer)
-                {
-                    TrainingDummy dummy = overlapBuffer[i].GetComponentInParent<TrainingDummy>();
-
-                    if (dummy != null)
-                    {
-                        dummyHit = true;
-                        lastPunchConnected = true;
-
-                        dummy.Hit(transform.position);
                         continue;
                     }
                 }
