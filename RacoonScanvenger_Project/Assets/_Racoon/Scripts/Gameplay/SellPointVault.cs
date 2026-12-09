@@ -50,7 +50,7 @@ public class SellPointVault : MonoBehaviour
         {
             nextPlayerSearch = Time.time + 1f;
             players.Clear();
-            players.AddRange(FindObjectsByType<PlayerController>(FindObjectsSortMode.None));
+            players.AddRange(PlayerController.All);
         }
 
         float limit = open ? closeDistance : openDistance;
@@ -72,6 +72,7 @@ public class SellPointVault : MonoBehaviour
         if (someoneNear == open) return;
         open = someoneNear;
         animator.SetBool(OpenId, open);
+        if (open) Racoon.Feedback.Vibration.Haptics.PlayNear(center, Racoon.Feedback.Vibration.HapticPresets.VaultOpen, closeDistance + 0.5f);
     }
 
     void OnDrawGizmosSelected()

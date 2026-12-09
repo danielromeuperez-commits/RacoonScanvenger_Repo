@@ -141,7 +141,9 @@ namespace Racoon.Items
                 {
                     Build();
                     startSfx.Play(holder.transform.position);
-                    if (holder.IsOwner) PlayerRumble.Rumble(holder, 0.2f, 0.25f, 0.15f);
+                    // Hongo: el mareo arranca en el mando. La guindilla ya tiene su fogonazo al comerla (PlayerHaptics).
+                    if (StatusKind == Kind.Inverted)
+                        Racoon.Feedback.Vibration.Haptics.Play(holder, Racoon.Feedback.Vibration.HapticPresets.InvertedStart);
                 }
             }
 

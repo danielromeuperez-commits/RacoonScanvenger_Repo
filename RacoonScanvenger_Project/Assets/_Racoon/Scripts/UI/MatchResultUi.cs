@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using Racoon.Gameplay;
 using Racoon.Network;
@@ -201,8 +201,19 @@ public class MatchResultUI : MonoBehaviour
         }
 
         Show(title, color,
-            (p1.Item2, p1.Item1 == localId, result1),
-            (p2.Item2, p2.Item1 == localId, result2), draw);
+            (p1.Item2, p1.Item1 == localId, result1, p1.Item1),
+            (p2.Item2, p2.Item1 == localId, result2, p2.Item1), draw);
+
+        // Mando de cada persona de esta máquina: victoria, derrota o empate, y la luz del color del ganador.
+        Color winnerColor = draw ? drawColor
+            : result1 == 1 ? (hudColorsPrefab != null ? hudColorsPrefab.Get(1) : fallbackP1)
+            : (hudColorsPrefab != null ? hudColorsPrefab.Get(2) : fallbackP2);
+        foreach (PlayerController player in PlayerController.LocalPlayers)
+        {
+            if (player == null || !player.IsLocalHuman) continue;
+            int result = draw ? 0 : player.PlayerKey == winnerClientId ? 1 : -1;
+            PlayerHaptics.Of(player)?.OnMatchResult(result, winnerColor);
+        }
     }
 
     void HandleInputMode()
@@ -272,8 +283,8 @@ public class MatchResultUI : MonoBehaviour
     public void ShowDraw() => ShowResult(0, true);
 
     void Show(string title, Color titleColor,
-        (PlayerCharacterDefinition character, bool local, int result) a,
-        (PlayerCharacterDefinition character, bool local, int result) b, bool draw)
+        (PlayerCharacterDefinition character, bool local, int result, ulong key) a,
+        (PlayerCharacterDefinition character, bool local, int result, ulong key) b, bool draw)
     {
         if (resultPanel == null) return;
         if (hiding != null) { StopCoroutine(hiding); hiding = null; }
@@ -293,8 +304,8 @@ public class MatchResultUI : MonoBehaviour
         Color c1 = hudColorsPrefab != null ? hudColorsPrefab.Get(1) : fallbackP1;
         Color c2 = hudColorsPrefab != null ? hudColorsPrefab.Get(2) : fallbackP2;
 
-        Fill(player1, stageP1, a.character, a.local, a.result, c1, 25f);
-        Fill(player2, stageP2, b.character, b.local, b.result, c2, -25f);
+        Fill(player1, stageP1, a.character, a.local, a.result, c1, 25f, a.key);
+        Fill(player2, stageP2, b.character, b.local, b.result, c2, -25f, b.key);
 
         if (panelAnimator != null) panelAnimator.SetTrigger(ShowId);
 
@@ -336,7 +347,7 @@ public class MatchResultUI : MonoBehaviour
         slot.animator != null ? ((RectTransform)slot.animator.transform).anchoredPosition.x : 0f;
 
     void Fill(PlayerSlot slot, CharacterPreviewStage stage, PlayerCharacterDefinition character, bool local, int result,
-        Color playerColor, float yaw)
+        Color playerColor, float yaw, ulong playerKey = ulong.MaxValue)
     {
         bool winner = result == 1, loser = result == 2;
 
@@ -351,8 +362,8 @@ public class MatchResultUI : MonoBehaviour
 
         if (slot.nameText != null)
         {
-            string name = character != null && !string.IsNullOrEmpty(character.displayName) ? character.displayName : "???";
-            slot.nameText.text = local ? $"{name} <size=60%>{Loc.T("match.you")}</size>" : name;
+            string name = character != null && !string.IsNullOrEmpty(character.DisplayName) ? character.DisplayName : "???";
+            slot.nameText.text = (local ? $"{name} <size=60%>{Loc.T("match.you")}</size>" : name) + PointsLine(playerKey);
             slot.nameText.alpha = loser ? 0.7f : 1f;
         }
 
@@ -393,11 +404,25 @@ public class MatchResultUI : MonoBehaviour
         return found.ConvertAll(p => (p.owner, p.character));
     }
 
+    // Segunda línea del nombre: puntos vendidos y, si los hay, los que se quedaron en la bolsa (desempate).
+    static string PointsLine(ulong playerKey)
+    {
+        foreach (PlayerController controller in PlayerController.All)
+        {
+            if (controller == null || controller.PlayerKey != playerKey || !controller.TryGetComponent(out Racoon.Player.PlayerLoot loot))
+                continue;
+            string line = $"\n<size=55%>{Loc.F("match.points", loot.BankedPoints)}";
+            if (loot.PendingPoints > 0) line += $"  <alpha=#AA>{Loc.F("match.unsold", loot.PendingPoints)}";
+            return line + "</size>";
+        }
+        return string.Empty;
+    }
+
     // Orden por puntos vendidos (de más a menos), para partidas de 3-4.
     static List<(ulong, PlayerCharacterDefinition)> RankByPoints(List<(ulong, PlayerCharacterDefinition)> players)
     {
         var points = new Dictionary<ulong, int>();
-        foreach (PlayerController controller in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+        foreach (PlayerController controller in PlayerController.All)
             if (controller.IsSpawned && controller.TryGetComponent(out Racoon.Player.PlayerLoot loot))
                 points[controller.PlayerKey] = loot.BankedPoints;
         var ranked = new List<(ulong, PlayerCharacterDefinition)>(players);
@@ -459,7 +484,7 @@ public class MatchResultUI : MonoBehaviour
 
         if (AudioManager.Instance != null)
         {
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
             AudioManager.Instance.PlayMusic(1);
         }
 
@@ -481,7 +506,7 @@ public class MatchResultUI : MonoBehaviour
 
         if (AudioManager.Instance != null)
         {
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
             AudioManager.Instance.PlayMusic(1);
         }
 

@@ -61,7 +61,7 @@ namespace Racoon.Items
         {
             if (effect == null)
             {
-                Debug.Log($"{user.name} ha usado {displayName} (sin efecto)");
+                Racoon.GameLog.Log($"{user.name} ha usado {displayName} (sin efecto)");
                 return;
             }
 

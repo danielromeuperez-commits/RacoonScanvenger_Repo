@@ -24,13 +24,21 @@ namespace Racoon.Network
         }
 
         /// <summary>
-        /// Bloqueo temporal: los botones de un jugador (contra la IA) y de multijugador local no hacen nada hasta nuevo
-        /// aviso. Poner a false para volver a abrirlos.
+        /// Bloqueo temporal: el botón de un jugador (contra la IA) del menú principal no hace nada hasta nuevo
+        /// aviso. Poner a false para volver a abrirlo. (El multijugador local del Connection Menu ya está abierto.)
         /// </summary>
         public static readonly bool LocalModesLocked = true;
 
         public const int MinPlayers = 2;
         public const int MaxLocalPlayers = 4;
+        /// <summary>
+        /// Tope TEMPORAL del multijugador local en una pantalla, hasta que el HUD esté preparado para 3-4 personas.
+        /// Subirlo a <see cref="MaxLocalPlayers"/> para volver a abrirlo.
+        /// </summary>
+        public const int MaxLocalSharedPlayers = 2;
+
+        /// <summary>Máximo de jugadores en total del modo actual (el multijugador local tiene su propio tope).</summary>
+        public static int MaxPlayersForMode => Mode == GameMode.LocalShared ? MaxLocalSharedPlayers : MaxLocalPlayers;
 
         /// <summary>Un jugador de una partida local: personaje, si es IA y (si es persona) su dispositivo.</summary>
         public sealed class LocalSlot
@@ -48,7 +56,7 @@ namespace Racoon.Network
         public static int PlayerCount
         {
             get => playerCount;
-            set => playerCount = Mathf.Clamp(value, MinPlayers, MaxLocalPlayers);
+            set => playerCount = Mathf.Clamp(value, MinPlayers, MaxPlayersForMode);
         }
 
         /// <summary>Partida sin red real (todos los jugadores los crea este equipo).</summary>
@@ -89,6 +97,8 @@ namespace Racoon.Network
         {
             Mode = mode;
             Slots.Clear();
+            // Al pasar a un modo con menos plazas (p. ej. de 4 contra la IA al local), se ajusta.
+            playerCount = Mathf.Clamp(playerCount, MinPlayers, MaxPlayersForMode);
         }
 
         /// <summary>Vuelve al modo por defecto (online). Al salir al menú principal.</summary>

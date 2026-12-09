@@ -1,5 +1,5 @@
 // RACOON: copia de "Universal Render Pipeline/Lit" (URP 17, Unity 6000.3) con la pompa de visión
-// (RacoonBubble.hlsl) en ForwardLit, DepthOnly y DepthNormals. Se ve igual que Lit: OcclusionBubbles se la pone
+// (RaccoonBubble.hlsl) en ForwardLit, DepthOnly y DepthNormals. Se ve igual que Lit: OcclusionBubbles se la pone
 // en tiempo de juego a los materiales Lit de los objetos de las capas elegidas. No editar a mano lo de URP.
 Shader "Racoon/Lit (Pompa de vision)"
 {
@@ -180,14 +180,14 @@ Shader "Racoon/Lit (Pompa de vision)"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitForwardPass.hlsl"
             // RACOON: pompa de visión.
-            #include "Assets/_Racoon/Visuals/Shaders/RacoonBubble.hlsl"
+            #include "Assets/_Racoon/Visuals/Shaders/RaccoonBubble.hlsl"
             void RacoonLitPassFragment(Varyings input, out half4 outColor : SV_Target0
             #ifdef _WRITE_RENDERING_LAYERS
                 , out uint outRenderingLayers : SV_Target1
             #endif
             )
             {
-                RacoonBubbleClipCS(input.positionCS);
+                RaccoonBubbleClipCS(input.positionCS);
                 #ifdef _WRITE_RENDERING_LAYERS
                     LitPassFragment(input, outColor, outRenderingLayers);
                 #else
@@ -376,10 +376,10 @@ Shader "Racoon/Lit (Pompa de vision)"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/DepthOnlyPass.hlsl"
             // RACOON: pompa de visión.
-            #include "Assets/_Racoon/Visuals/Shaders/RacoonBubble.hlsl"
+            #include "Assets/_Racoon/Visuals/Shaders/RaccoonBubble.hlsl"
             half RacoonDepthOnlyFragment(Varyings input) : SV_TARGET
             {
-                RacoonBubbleClipCS(input.positionCS);
+                RaccoonBubbleClipCS(input.positionCS);
                 return DepthOnlyFragment(input);
             }
             ENDHLSL
@@ -433,14 +433,14 @@ Shader "Racoon/Lit (Pompa de vision)"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitDepthNormalsPass.hlsl"
             // RACOON: pompa de visión.
-            #include "Assets/_Racoon/Visuals/Shaders/RacoonBubble.hlsl"
+            #include "Assets/_Racoon/Visuals/Shaders/RaccoonBubble.hlsl"
             void RacoonDepthNormalsFragment(Varyings input, out half4 outNormalWS : SV_Target0
             #ifdef _WRITE_RENDERING_LAYERS
                 , out uint outRenderingLayers : SV_Target1
             #endif
             )
             {
-                RacoonBubbleClipCS(input.positionCS);
+                RaccoonBubbleClipCS(input.positionCS);
                 #ifdef _WRITE_RENDERING_LAYERS
                     DepthNormalsFragment(input, outNormalWS, outRenderingLayers);
                 #else

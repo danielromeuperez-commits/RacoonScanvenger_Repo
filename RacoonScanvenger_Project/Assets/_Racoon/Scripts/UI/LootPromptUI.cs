@@ -51,7 +51,15 @@ namespace Racoon.UI
         [SerializeField] Vector2 screenOffset = new(-200f, 0f);
         [SerializeField] float screenMargin = 90f;
 
+        [Header("No pisar el «¡MACHACA!» (multijugador local)")]
+        [Tooltip("Hueco mínimo con el aviso de machacar de otro jugador (px a 2560×1440).")]
+        [SerializeField] float mashGap = 12f;
+        [Tooltip("Rapidez con la que se aparta del aviso de machacar.")]
+        [SerializeField, Min(1f)] float avoidSharpness = 14f;
+
         Canvas canvas;
+        Vector2 baseHalf, avoid;
+        bool avoidPlaced;
         PlayerController local;
         PlayerLoot localLoot;
         PlayerInputHandler localInput;
@@ -70,14 +78,29 @@ namespace Racoon.UI
         {
             canvas = GetComponent<Canvas>();
             if (glyph != null) glyphHeight = glyph.rectTransform.sizeDelta.y;
+            // Tamaño de reposo (el Animator escala el contenido al entrar / salir: así no tiembla al apartarse).
+            if (content != null)
+                baseHalf = Vector2.Scale(content.rect.size,
+                    new Vector2(Mathf.Abs(content.localScale.x), Mathf.Abs(content.localScale.y))) * 0.5f;
         }
 
-        void OnEnable() => PlayerLoot.AnyLootGrabbed += OnLootGrabbed;
+        void OnEnable()
+        {
+            PlayerLoot.AnyLootGrabbed += OnLootGrabbed;
+            Localization.Loc.Changed += OnLanguageChanged;
+        }
 
         void OnDisable()
         {
             PlayerLoot.AnyLootGrabbed -= OnLootGrabbed;
+            Localization.Loc.Changed -= OnLanguageChanged;
             SetLocal(null);
+        }
+
+        // Hay glifos con texto (ESPACIO / SPACE).
+        void OnLanguageChanged()
+        {
+            if (localInput != null) OnKindChanged(localInput.ActiveKind);
         }
 
         void OnDestroy()
@@ -135,8 +158,9 @@ namespace Racoon.UI
                 SetLocal(FindLocalPlayer());
             }
             // Multijugador local: el aviso es de la persona que tiene una estantería más cerca.
+            // Si al que sigue lo han tumbado, puede pasar a otro aunque mantenga Interact (en el suelo no saquea).
             else if (PlayerController.HasSeveralLocalHumans && Time.unscaledTime >= nextSearch &&
-                     (localInput == null || !localInput.InteractHeld))
+                     (localInput == null || !localInput.InteractHeld || local.IsItemRecoveryRequired))
             {
                 nextSearch = Time.unscaledTime + 0.25f;
                 PlayerController nearest = NearestHumanToShelf();
@@ -148,14 +172,22 @@ namespace Racoon.UI
             if (local != null && localLoot != null)
             {
                 FindTarget(local.transform.position, out distance);
-                visible = distance <= local.InteractReach && target != null && !localLoot.IsBagFull;
+                // Tumbado (machacando para levantarse) no puede saquear: ahí manda el aviso de machacar.
+                visible = distance <= local.InteractReach && target != null && !localLoot.IsBagFull &&
+                          !local.IsItemRecoveryRequired;
             }
             bool holding = visible && localInput != null && (localInput.InteractHeld || Time.time - lastPress <= tapWindow);
 
             // El dial va de objeto a objeto (cycleTime).
+            float heldBefore = held;
             held = holding ? Mathf.Min(1f, held + Time.deltaTime / Mathf.Max(0.05f, cycleTime * (local != null ? local.ActionTimeScale : 1f)))
                 : Mathf.MoveTowards(held, 0f, Time.deltaTime * 4f);
             if (ringFill != null) ringFill.fillAmount = held;
+
+            // Anillo completado: un toque MUY leve (saquear es constante; solo marca cada producto, sin gatillos).
+            if (holding && local != null && heldBefore < 1f && held >= 1f)
+                Racoon.Feedback.Vibration.Haptics.Play(local, Racoon.Feedback.Vibration.HapticPresets.DialComplete, 0.4f, 0f, false);
+
 
             shown = visible;
             animator.SetBool(VisibleId, visible);
@@ -205,14 +237,29 @@ namespace Racoon.UI
             Rect pixels = cam.pixelRect;
             Vector2 target = (new Vector2(screen.x, screen.y) - pixels.center) / scale + screenOffset;
             Vector2 half = pixels.size * 0.5f / scale;
-            content.anchoredPosition = new Vector2(
-                Mathf.Clamp(target.x, -half.x + screenMargin, half.x - screenMargin),
-                Mathf.Clamp(target.y, -half.y + screenMargin, half.y - screenMargin));
+            Vector2 clamped = Clamp(target, half);
+
+            // Multijugador local: no pisar el «¡MACHACA!» de otro jugador tumbado al lado (ese no se mueve).
+            Vector2 push = MashPromptUI.AvoidanceInPixels(cam, clamped * scale, baseHalf * scale, mashGap * scale) / scale;
+            if (!shown || !avoidPlaced)
+            {
+                avoid = push;
+                avoidPlaced = shown;
+            }
+            else
+            {
+                avoid = Vector2.Lerp(avoid, push, 1f - Mathf.Exp(-avoidSharpness * Time.unscaledDeltaTime));
+            }
+            content.anchoredPosition = Clamp(clamped + avoid, half);
         }
+
+        Vector2 Clamp(Vector2 position, Vector2 half) => new(
+            Mathf.Clamp(position.x, -half.x + screenMargin, half.x - screenMargin),
+            Mathf.Clamp(position.y, -half.y + screenMargin, half.y - screenMargin));
 
         static PlayerController FindLocalPlayer()
         {
-            foreach (PlayerController player in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+            foreach (PlayerController player in PlayerController.All)
                 if (player.IsLocalHuman) return player;
             return null;
         }
@@ -223,7 +270,8 @@ namespace Racoon.UI
             float bestDistance = float.MaxValue;
             foreach (PlayerController player in PlayerController.LocalPlayers)
             {
-                if (player == null || !player.IsLocalHuman) continue;
+                // Los tumbados no cuentan: no pueden saquear y su sitio es del aviso de machacar.
+                if (player == null || !player.IsLocalHuman || player.IsItemRecoveryRequired) continue;
                 foreach (LootPoint point in LootPoint.All)
                 {
                     if (point == null || !point.LooksLootable) continue;

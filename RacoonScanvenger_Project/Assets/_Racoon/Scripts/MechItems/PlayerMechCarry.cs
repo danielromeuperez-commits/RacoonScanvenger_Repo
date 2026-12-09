@@ -43,7 +43,15 @@ namespace Racoon.Player
         readonly object rumbleKey = new();
         readonly object triggerKey = new();
 
-        void Awake() => controller = GetComponent<PlayerController>();
+        // Canal de audio propio del timbre (AudioManager.PlayChannel): antes secuestraba el sfxSource compartido, que
+        // cualquier Stop() reiniciaba, y cambiaba su clip/loop para todos los demás SFX.
+        string clockSfxChannel;
+
+        void Awake()
+        {
+            controller = GetComponent<PlayerController>();
+            clockSfxChannel = "Clock" + GetInstanceID();
+        }
 
         void OnDisable() => StopOwnerEffects();
 
@@ -186,25 +194,86 @@ namespace Racoon.Player
                 return;
             }
 
-            // Reproducir el sonido solo si NO está sonando ya (evita que pete y sature cada frame)
-            if (AudioManager.Instance != null && AudioManager.Instance.sfxSource != null && AudioManager.Instance.sfxLibrary.Length > 13)
-            {
-                AudioClip clockClip = AudioManager.Instance.sfxLibrary[13]; // Cambia 13 por tu índice de audio
-                if (!AudioManager.Instance.sfxSource.isPlaying || AudioManager.Instance.sfxSource.clip != clockClip)
-                {
-                    AudioManager.Instance.sfxSource.clip = clockClip;
-                    AudioManager.Instance.sfxSource.loop = true; // Lo ponemos en bucle mientras lo lleva
-                    AudioManager.Instance.sfxSource.volume = AudioManager.Instance.GetMasterVolume() * AudioManager.Instance.GetSFXVolume();
-                    AudioManager.Instance.sfxSource.Play();
-                }
-            }
+            // Timbre en bucle mientras lo lleva (PlayChannel no lo reinicia si ya está sonando).
+            if (AudioManager.Instance != null)
+                AudioManager.Instance.PlayChannel(clockSfxChannel, SfxId.Alarm, loop: true); // 13 = índice del timbre
 
             CameraShaker.SetContinuous(shakeKey, ClockShake, controller.OwnsScreenEffects ? 1f : 0f, 6f);
-            // Timbre del despertador: martilleo (pulsos) sobre un zumbido de fondo, y el gatillo de correr
-            // vibrando en el DualSense. Haptics lo mezcla con el resto y lo pasa al mando nuevo si cambia.
-            Haptics.SetContinuous(controller, rumbleKey, ClockLowMotor, ClockHighMotor, 20f,
-                pulseHz: ClockBellHz, pulseDuty: 0.6f, jitter: 0.25f, lowHz: 140f, highHz: 900f);
+            // Timbre del despertador: el mando sigue el SONIDO de verdad (su volumen instante a instante), así cada
+            // martillazo de la campana y cada pausa del "ring-ring" se notan justo cuando suenan. Agobia a propósito
+            // (intense: el confort del mezclador no lo baja). Si no se puede leer el audio, martilleo fijo.
+            AudioSource source = AudioManager.Current != null ? AudioManager.Current.GetChannelSource(clockSfxChannel) : null;
+            if (TryClockLevel(source, out float level))
+                Haptics.SetContinuous(controller, rumbleKey,
+                    ClockLowMotor * (0.3f + 0.9f * level), ClockHighMotor * (0.25f + 1.0f * level), 45f,
+                    jitter: 0.15f, lowHz: 140f, highHz: 900f, intense: true);
+            else
+                Haptics.SetContinuous(controller, rumbleKey, ClockLowMotor, ClockHighMotor, 20f,
+                    pulseHz: ClockBellHz, pulseDuty: 0.6f, jitter: 0.25f, lowHz: 140f, highHz: 900f, intense: true);
             Haptics.SetTrigger(controller, TriggerSide.Right, triggerKey, TriggerEffect.Vibration(0, 6, 28), 5);
+        }
+
+        // ---------------- Vibración que sigue al audio ----------------
+
+        const float EnvelopeWindow = 0.01f; // 10 ms por muestra de la envolvente
+        static readonly System.Collections.Generic.Dictionary<AudioClip, float[]> envelopes = new();
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetEnvelopes() => envelopes.Clear();
+
+        // Nivel (0-1) de lo que está sonando ahora mismo en esa fuente, compensando lo que tarda el audio en salir.
+        static bool TryClockLevel(AudioSource source, out float level)
+        {
+            level = 0f;
+            if (source == null || source.clip == null || !source.isPlaying) return false;
+            float[] envelope = EnvelopeOf(source.clip);
+            if (envelope == null || envelope.Length == 0) return false;
+            float t = source.timeSamples / (float)Mathf.Max(1, source.clip.frequency) - Haptics.AudioLatency;
+            if (t < 0f) t += source.clip.length;
+            int index = Mathf.Clamp(Mathf.FloorToInt(t / EnvelopeWindow), 0, envelope.Length - 1);
+            level = envelope[index];
+            return true;
+        }
+
+        // Envolvente RMS del clip normalizada (se calcula una vez). Null si el clip no deja leer sus muestras
+        // (streaming / comprimido en memoria): entonces se usa el martilleo fijo.
+        static float[] EnvelopeOf(AudioClip clip)
+        {
+            if (envelopes.TryGetValue(clip, out float[] cached)) return cached;
+            float[] result = null;
+            try
+            {
+                if (clip.loadState == AudioDataLoadState.Loaded && clip.samples > 0 && clip.channels > 0)
+                {
+                    var data = new float[clip.samples * clip.channels];
+                    if (clip.GetData(data, 0))
+                    {
+                        int window = Mathf.Max(1, Mathf.RoundToInt(clip.frequency * EnvelopeWindow)) * clip.channels;
+                        int count = Mathf.CeilToInt(data.Length / (float)window);
+                        result = new float[count];
+                        float peak = 0f;
+                        for (int w = 0; w < count; w++)
+                        {
+                            int start = w * window, end = Mathf.Min(data.Length, start + window);
+                            double sum = 0;
+                            for (int i = start; i < end; i++) sum += data[i] * data[i];
+                            float rms = Mathf.Sqrt((float)(sum / Mathf.Max(1, end - start)));
+                            result[w] = rms;
+                            peak = Mathf.Max(peak, rms);
+                        }
+                        if (peak > 0.0001f)
+                            for (int w = 0; w < count; w++) result[w] = Mathf.Clamp01(result[w] / peak);
+                        else result = null;
+                    }
+                }
+            }
+            catch (System.Exception)
+            {
+                result = null;
+            }
+            // Solo se guarda cuando ya está cargado (si aún carga, se vuelve a intentar).
+            if (result != null || clip.loadState != AudioDataLoadState.Loading) envelopes[clip] = result;
+            return result;
         }
 
         void StopOwnerEffects()
@@ -213,16 +282,9 @@ namespace Racoon.Player
             Haptics.ClearContinuous(rumbleKey);
             Haptics.ClearTrigger(triggerKey);
 
-            // Parar el sonido, limpiar el clip y quitar el loop para que no afecte a otros SFX normales
-            if (controller != null && controller.IsOwner && AudioManager.Instance != null && AudioManager.Instance.sfxSource != null && AudioManager.Instance.sfxLibrary.Length > 13)
-            {
-                if (AudioManager.Instance.sfxSource.clip == AudioManager.Instance.sfxLibrary[13]) // Cambia 13 por tu índice
-                {
-                    AudioManager.Instance.sfxSource.Stop();
-                    AudioManager.Instance.sfxSource.loop = false;
-                    AudioManager.Instance.sfxSource.clip = null;
-                }
-            }
+            // Solo su canal: no toca el resto de SFX. Current (no Instance) para no crear un AudioManager al destruirse.
+            if (AudioManager.Current != null)
+                AudioManager.Current.StopChannel(clockSfxChannel);
         }
     }
 }

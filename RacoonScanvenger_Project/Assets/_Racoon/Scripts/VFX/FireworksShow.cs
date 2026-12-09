@@ -186,11 +186,19 @@ namespace Racoon.VFX
             rockets.Emit(p, 1);
         }
 
+        float lastHapticBurst = -10f;
+
         void Burst(Shell s, float time)
         {
             Vector3 center = World(s.origin) + Vector3.up * s.height;
             bursts.Add((time, center, s.color));
-            ParticleSystem target = s.type == ShellType.Willow ? willow : s.type == ShellType.Glitter ? glitter : stars;
+            // Un "pum" en el mando con cada estallido (sin amontonarse si estallan varios a la vez).
+            if (Time.unscaledTime - lastHapticBurst > 0.12f)
+            {
+                lastHapticBurst = Time.unscaledTime;
+                Racoon.Feedback.Vibration.Haptics.PlayLocalHumans(Racoon.Feedback.Vibration.HapticPresets.FireworkFar,
+                    Random.Range(0.7f, 1.1f));
+            }            ParticleSystem target = s.type == ShellType.Willow ? willow : s.type == ShellType.Glitter ? glitter : stars;
             if (target == null)
                 return;
             int count = s.type == ShellType.Glitter ? 220 : s.type == ShellType.Ring ? 90 : 150;

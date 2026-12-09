@@ -6,6 +6,15 @@ menu.title = ASALTO MAPACHE
 menu.play = PLAY
 menu.options = OPTIONS
 menu.exit = EXIT GAME
+menu.singleplayer = Single Player
+menu.multiplayer = Multiplayer
+menu.training = Training Mode
+menu.back = Main Menu
+
+# --- Characters ---
+character.racoon = Raccoon
+character.opossum = Opossum
+character.redpanda = Red Panda
 
 # --- Options ---
 options.title = OPTIONS
@@ -17,6 +26,12 @@ options.return = Return
 options.display.fullscreen = FULL SCREEN
 options.display.windowed = WINDOWED SCREEN
 options.display.short = Display
+options.haptics.intensity = VIBRATION: {0}
+options.haptics.triggers = ADAPTIVE TRIGGERS: {0}
+options.haptics.light = LIGHT BAR: {0}
+options.haptics.menus = MENU VIBRATION: {0}
+options.on = ON
+options.off = OFF
 
 # --- Controls ---
 controls.title = CONTROLS\n\n
@@ -153,3 +168,13 @@ event.double.left = {0} LEFT
 event.double.soldout = SOLD OUT!
 event.speed.title = RUSH HOUR!
 event.speed.subtitle = The clock runs x{0} until the end of the match.
+hud.knockdown = KNOCKDOWN!
+match.sellnow.title = SELL NOW!
+match.sellnow.subtitle = Unsold loot doesn't count. Run to the checkout!
+match.points = {0} PTS
+match.unsold = +{0} unsold
+hud.perfectdodge = DODGE!
+hud.charge1 = CHARGED!
+hud.comeback = COMEBACK ITEM!
+event.double.lefttime = {0}s
+event.double.expired = OFFER OVER!

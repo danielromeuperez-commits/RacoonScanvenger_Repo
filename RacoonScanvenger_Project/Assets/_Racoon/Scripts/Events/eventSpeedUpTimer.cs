@@ -49,12 +49,17 @@ public class eventSpeedUpTimer : NetworkBehaviour, IGameEvent
 
         TriggerSpeedUpClientRpc(newScale);
 
-        Debug.Log($"¡EVENTO DE VELOCIDAD PERMANENTE! El cronómetro irá a x{speedMultiplier} hasta el final de la partida.");
+        Racoon.GameLog.Log($"¡EVENTO DE VELOCIDAD PERMANENTE! El cronómetro irá a x{speedMultiplier} hasta el final de la partida.");
     }
 
     [ClientRpc]
     void TriggerSpeedUpClientRpc(float multiplier)
     {
+        // Tras el ding-dong del anuncio, el tictac que se aprieta en el mando.
+        Invoke(nameof(PlayClockRush), 0.45f);
         GameEventAnnouncer.Announce(this, Racoon.UI.Localization.Loc.T("event.speed.title"), Racoon.UI.Localization.Loc.F("event.speed.subtitle", multiplier), accent, colorSkin);
     }
+
+    void PlayClockRush() =>
+        Racoon.Feedback.Vibration.Haptics.PlayLocalHumans(Racoon.Feedback.Vibration.HapticPresets.ClockRush);
 }

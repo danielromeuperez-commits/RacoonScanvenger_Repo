@@ -84,6 +84,8 @@ namespace Racoon.UI.HUD
 
         /// <summary>La ruleta de ítems se ha parado (también si se ha saltado). Para vibrar el mando, etc.</summary>
         public event System.Action RouletteStopped;
+        /// <summary>Cada «tic» de la ruleta (a la vez que su sonido). Parámetro: progreso del giro (0-1).</summary>
+        public event System.Action<float> RouletteTicked;
 
         // «+N»
         readonly List<(RectTransform rect, CanvasGroup group, float start, Vector2 rest)> pops = new();
@@ -1027,6 +1029,21 @@ namespace Racoon.UI.HUD
             itemsDirty = true; // por si ha cambiado algo mientras tanto
         }
 
+        /// <summary>
+        /// El HUD se desactiva (pausa, cambio de panel, final): Unity mata las corrutinas sin avisar. Antes la ruleta se
+        /// quedaba a medias con el icono en silueta (oscuro) e itemsBusy a true para siempre, así que no se volvía a
+        /// refrescar. Aquí se corta todo y se dejan puestos, sin animar, los objetos que tocan.
+        /// </summary>
+        public void CancelItemAnimations()
+        {
+            if (!itemsBusy && rouletteImage == null && flying.Count == 0) return;
+            StopItems();
+            ShowSlot(true, wantMain);
+            ShowSlot(false, wantReserve);
+            shownMain = wantMain;
+            shownReserve = wantReserve;
+        }
+
         void StopItems()
         {
             if (itemsRoutine != null) host.StopCoroutine(itemsRoutine);
@@ -1096,6 +1113,7 @@ namespace Racoon.UI.HUD
                         // Frena con ease-in: cada vez más espacio entre iconos, y el «tic» algo más grave
                         float progress = (Now - start) / RouletteTime;
                         view.rouletteTickSfx.Play2D(Mathf.Lerp(1.15f, .9f, progress));
+                        RouletteTicked?.Invoke(progress);
                         next = Now + Mathf.Lerp(RouletteStepFast, RouletteStepSlow, progress * progress);
                         lastTick = Now;
                     }

@@ -1159,6 +1159,22 @@ MonoBehaviour:
   itemRecoveryDecayPerSecond: 0.5
   itemRecoveryJumpVelocity: 3
   recoveryDashLock: 0.4
+  itemRecoveryStunImmunity: 1.5
+  itemRecoveryInvulnerability: 0.5
+  inputBufferTime: 0.15
+  dashCancelsPunchRecovery: 1
+  allowDashWithFullBag: 1
+  remoteActionVolume: 0.7
+  refusedSfx:
+    clips: []
+    volume: 1
+    pitchVariation: 0.06
+    spatialBlend: 0
+  chargeReadySfx:
+    clips: []
+    volume: 1
+    pitchVariation: 0.06
+    spatialBlend: 0
   slipMomentumMultiplier: 1.4
   slipMinSpeed: 3
   slipDamping: 2.5

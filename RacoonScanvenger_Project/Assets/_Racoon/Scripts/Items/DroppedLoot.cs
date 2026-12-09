@@ -59,8 +59,18 @@ namespace Racoon.Items
         [SerializeField, Min(0f)] float floorTolerance = 0.25f;
         [Tooltip("Velocidad (m/s) con la que se aparta del centro del prop en el que ha caído.")]
         [SerializeField, Min(0f)] float slideSpeed = 1.6f;
-        [Tooltip("Segundos máximos resbalando: si no llega al suelo, se queda donde esté.")]
-        [SerializeField, Min(0.5f)] float maxSlideTime = 5f;
+        [Tooltip("Segundos máximos resbalando: si no llega al suelo, salta al punto de suelo libre más cercano.")]
+        [SerializeField, Min(0.5f)] float maxSlideTime = 2.5f;
+        [Tooltip("Veces que intenta resbalar de un prop con física antes de saltar directamente al suelo.")]
+        [SerializeField, Min(0)] int slideAttempts = 2;
+        [Tooltip("Radio (m) en el que busca suelo libre (NavMesh) para saltar si se queda encima o encajada en un prop.")]
+        [SerializeField, Min(0.5f)] float floorSearchRadius = 4f;
+        [Tooltip("Duración (s) del saltito hasta el suelo.")]
+        [SerializeField, Min(0.05f)] float hopTime = 0.35f;
+        [SerializeField, Min(0f)] float hopHeight = 0.6f;
+        [Tooltip("Distancia (m) máxima a la zona transitable (NavMesh) para que un jugador la alcance. Más lejos (metida " +
+                 "en una balda baja, bajo un mostrador...) salta hasta ella.")]
+        [SerializeField, Min(0f)] float reachDistance = 0.7f;
 
         [Header("Producto")]
         [Tooltip("Modelo genérico (la bolsita): se ve con Variant 0, cuando no se sabe qué producto es.")]
@@ -80,6 +90,11 @@ namespace Racoon.Items
         }
 
         readonly NetworkVariable<byte> variant = new(0);
+        // Hora de partida (GameClock) a la que desaparece; 0 = nunca. Los últimos segundos parpadea en todos los clientes.
+        readonly NetworkVariable<double> despawnAt = new(0d);
+        const float BlinkWarning = 3f;
+        Renderer[] blinkRenderers;
+        bool blinkHidden;
 
         /// <summary>Qué producto es (0 = genérico; 1.. = variants).</summary>
         public int Variant => variant.Value;
@@ -104,6 +119,10 @@ namespace Racoon.Items
         float supportY = float.PositiveInfinity;
         Collider support;
         float floorY = float.NegativeInfinity;
+        Vector3 dropOrigin;
+        bool hasDropOrigin;
+        int slidesDone;
+        bool hopping;
         GameObject shape;
         static PhysicsMaterial surface;
         static Mesh prism;
@@ -126,7 +145,12 @@ namespace Racoon.Items
             this.droppedBy = droppedBy;
             spawnTime = Time.time;
             // Altura del suelo: los pies de quien lo suelta.
-            if (droppedBy != null) floorY = droppedBy.transform.position.y;
+            if (droppedBy != null)
+            {
+                floorY = droppedBy.transform.position.y;
+                dropOrigin = droppedBy.transform.position;
+                hasDropOrigin = true;
+            }
 
             GetComponent<NetworkObject>().Spawn(true);
             body.linearVelocity = velocity;
@@ -149,10 +173,32 @@ namespace Racoon.Items
 
             body.linearDamping = linearDamping;
             body.angularDamping = angularDamping;
-            if (lifeTime > 0f) Invoke(nameof(ServerRemove), lifeTime);
+            if (lifeTime > 0f) despawnAt.Value = Racoon.GameClock.Now + lifeTime;
         }
 
         public override void OnNetworkDespawn() => variant.OnValueChanged -= ApplyVariant;
+
+        // Parpadeo de aviso antes de desaparecer (todos) y desaparición (servidor). Con el reloj de partida: en pausa
+        // no corre.
+        void Update()
+        {
+            if (!IsSpawned || despawnAt.Value <= 0d) return;
+            double left = despawnAt.Value - Racoon.GameClock.Now;
+
+            if (IsServer && left <= 0d && !consumed)
+            {
+                consumed = true;
+                ServerRemove();
+                return;
+            }
+
+            bool hide = left < BlinkWarning && Mathf.Repeat((float)left * (left < 1f ? 10f : 5f), 1f) < 0.35f;
+            if (hide == blinkHidden) return;
+            blinkHidden = hide;
+            blinkRenderers ??= GetComponentsInChildren<Renderer>(true);
+            foreach (Renderer r in blinkRenderers)
+                if (r != null) r.forceRenderingOff = hide;
+        }
 
         PhysicsMaterial Surface
         {
@@ -320,11 +366,13 @@ namespace Racoon.Items
             }
         }
 
-        // Física normal hasta que se para; entonces, si está en el suelo se queda fija, y si está encima de un prop
-        // se aparta de su centro hasta caer por el borde (o hasta que se acaba el tiempo).
+        // Física normal hasta que se para; entonces, si está en el suelo se queda fija. Si está encima de un prop
+        // (estantería, puesto, mostrador...) o encajada en él, primero intenta resbalar por el borde y, si no cae,
+        // salta al punto de suelo libre más cercano. NUNCA se queda fija por encima del suelo: antes, al acabarse el
+        // tiempo de resbalar o al quedar encajada sin un apoyo plano, se quedaba en lo alto donde nadie la alcanzaba.
         void FixedUpdate()
         {
-            if (!IsServer || !IsSpawned || settled) return;
+            if (!IsServer || !IsSpawned || settled || hopping) return;
 
             float age = Time.time - spawnTime;
             bool still = body.linearVelocity.sqrMagnitude < restSpeed * restSpeed &&
@@ -332,7 +380,8 @@ namespace Racoon.Items
             if (age < 0.3f || !still)
             {
                 restTimer = 0f;
-                if (age > maxSlideTime + 4f) Settle();   // por si algo la mantiene dando vueltas
+                // Por si algo la mantiene dando vueltas (atrapada entre piezas de un prop).
+                if (age > maxSlideTime + 4f) SettleOnFloor();
                 return;
             }
 
@@ -340,21 +389,124 @@ namespace Racoon.Items
             if (restTimer < restTime) return;
             restTimer = 0f;
 
-            bool onFloor = supportY <= floorY + floorTolerance;
-            if (onFloor || age > maxSlideTime || support == null)
+            if (IsOnFloor())
+            {
+                // A ras de suelo pero metida en la balda baja de una estantería o bajo un mostrador: no se alcanza.
+                if (TryGetUnreachableFix(out Vector3 reachable)) HopToFloor(reachable);
+                else Settle();
+                return;
+            }
+
+            // Encima de un prop: empujón hacia fuera de su centro (unas pocas veces) y si no, saltito al suelo.
+            if (support != null && slidesDone < slideAttempts && age <= maxSlideTime)
+            {
+                slidesDone++;
+                Vector3 away = transform.position - support.bounds.center;
+                away.y = 0f;
+                if (away.sqrMagnitude < 0.0001f) away = Random.insideUnitSphere;
+                away.y = 0f;
+                body.linearVelocity = away.normalized * slideSpeed + Vector3.up * 0.5f;
+                supportY = float.PositiveInfinity;
+                support = null;
+                return;
+            }
+
+            SettleOnFloor();
+        }
+
+        // En el suelo = se apoya (o su parte más baja está) a floorTolerance o menos de los pies de quien la soltó.
+        bool IsOnFloor()
+        {
+            if (float.IsNegativeInfinity(floorY)) return true;   // sin referencia: se fía de la física
+            float bottom = !float.IsPositiveInfinity(supportY) && support != null ? supportY : LowestPoint();
+            return bottom <= floorY + floorTolerance;
+        }
+
+        // Altura de la parte más baja de sus colliders sólidos.
+        float LowestPoint()
+        {
+            float lowest = float.PositiveInfinity;
+            foreach (Collider c in GetComponentsInChildren<Collider>())
+                if (c.enabled && !c.isTrigger) lowest = Mathf.Min(lowest, c.bounds.min.y);
+            return float.IsPositiveInfinity(lowest) ? transform.position.y : lowest;
+        }
+
+        // Si ya está en el suelo, fija; si no, salta al suelo libre más cercano y se fija allí.
+        void SettleOnFloor()
+        {
+            if (IsOnFloor())
+            {
+                if (TryGetUnreachableFix(out Vector3 reachable)) HopToFloor(reachable);
+                else Settle();
+                return;
+            }
+            if (!TryFindFloorPoint(out Vector3 target))
             {
                 Settle();
                 return;
             }
+            HopToFloor(target);
+        }
 
-            // Encima de un prop: empujón hacia fuera de su centro.
-            Vector3 away = transform.position - support.bounds.center;
-            away.y = 0f;
-            if (away.sqrMagnitude < 0.0001f) away = Random.insideUnitSphere;
-            away.y = 0f;
-            body.linearVelocity = away.normalized * slideSpeed + Vector3.up * 0.5f;
-            supportY = float.PositiveInfinity;
-            support = null;
+        void HopToFloor(Vector3 floorPoint)
+        {
+            // Que se apoye en el suelo (no hundida): misma distancia entre el centro y su parte más baja.
+            floorPoint.y += Mathf.Max(0.02f, transform.position.y - LowestPoint());
+            StartCoroutine(HopTo(floorPoint));
+        }
+
+        // En el suelo, pero lejos de cualquier zona transitable (NavMesh): devuelve el punto transitable más cercano.
+        // Sin NavMesh en la escena no se mueve.
+        bool TryGetUnreachableFix(out Vector3 point)
+        {
+            point = default;
+            Vector3 here = transform.position;
+            if (!UnityEngine.AI.NavMesh.SamplePosition(here, out UnityEngine.AI.NavMeshHit hit, floorSearchRadius,
+                    UnityEngine.AI.NavMesh.AllAreas))
+                return false;
+            Vector3 flat = hit.position - here;
+            flat.y = 0f;
+            if (flat.magnitude <= reachDistance) return false;
+            point = hit.position;
+            return true;
+        }
+
+        // Punto de suelo transitable más cercano (NavMesh, el mismo que usan el enemigo y la IA: ya deja margen con los
+        // muebles). Sin NavMesh, donde estaba quien la soltó.
+        bool TryFindFloorPoint(out Vector3 point)
+        {
+            Vector3 here = transform.position;
+            Vector3 probe = new(here.x, floorY, here.z);
+            if (UnityEngine.AI.NavMesh.SamplePosition(probe, out UnityEngine.AI.NavMeshHit hit, floorSearchRadius,
+                    UnityEngine.AI.NavMesh.AllAreas) &&
+                Mathf.Abs(hit.position.y - floorY) <= Mathf.Max(0.5f, floorTolerance * 2f))
+            {
+                point = hit.position;
+                return true;
+            }
+            point = dropOrigin;
+            return hasDropOrigin;
+        }
+
+        // Saltito en arco hasta el suelo (cinemático: atraviesa la balda que la tenía atrapada). NetworkTransform
+        // replica el movimiento a los clientes.
+        System.Collections.IEnumerator HopTo(Vector3 target)
+        {
+            hopping = true;
+            body.isKinematic = true;
+            Vector3 start = transform.position;
+            for (float t = 0f; t < hopTime; t += Time.fixedDeltaTime)
+            {
+                float k = t / hopTime;
+                Vector3 p = Vector3.Lerp(start, target, k);
+                p.y += Mathf.Sin(k * Mathf.PI) * hopHeight;
+                body.MovePosition(p);
+                yield return new WaitForFixedUpdate();
+            }
+            body.position = target;
+            transform.position = target;
+            hopping = false;
+            Settle();
         }
 
         void Settle()
@@ -383,11 +535,17 @@ namespace Racoon.Items
             if (loot == droppedBy && age < dropperPickupDelay) return;
 
             // Lo que no cabe en la bolsa se queda en el suelo para otro (o para cuando venda).
-            int accepted = loot.ServerAddLootUpTo(points, weight, variant.Value);
+            // Sin aviso de «bolsa llena»: estar encima lo intentaría cada frame (el aviso ya sale al saquear).
+            int accepted = loot.ServerAddLootUpTo(points, weight, variant.Value, false);
             if (accepted <= 0) return;
             weight -= weight * accepted / points;
             points -= accepted;
-            if (points > 0) return;
+            if (points > 0)
+            {
+                // Recogida parcial: se oye y se ve el «+N» de lo que ha entrado; el resto se queda en el suelo.
+                loot.ServerNotifyLootGrabbed(false, transform.position, accepted);
+                return;
+            }
 
             consumed = true;
             AbsorbRpc(loot.NetworkObjectId);
@@ -400,6 +558,8 @@ namespace Racoon.Items
         {
             if (Application.isBatchMode) return;
             if (!NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(playerObjectId, out NetworkObject player)) return;
+            if (player.TryGetComponent(out Racoon.Player.PlayerController picker))
+                Racoon.Feedback.Vibration.Haptics.Play(picker, Racoon.Feedback.Vibration.HapticPresets.LootAbsorb);
 
             int index = variant.Value - 1;
             GameObject model = index >= 0 && index < variants.Length ? variants[index] : null;

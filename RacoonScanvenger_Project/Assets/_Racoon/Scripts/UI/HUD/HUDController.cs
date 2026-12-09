@@ -126,10 +126,18 @@ namespace Racoon.UI.HUD
             inventoryHandlers[i] = () => SyncItems(index, true);
             skipHandlers[i] = () => presenters[index].SkipRoulette();
             rouletteChecks[i] = () => presenters[index].IsRouletteSpinning;
-            // Al pararse la ruleta vibra el mando de ese jugador (PlayerRumble ignora a los rivales)
+            // La ruleta en el mando de ese jugador (Haptics ignora a los rivales): cada tic, que se va espaciando y
+            // haciendo más fuerte como su sonido, y el "clac" con premio al pararse.
+            presenters[i].RouletteTicked += progress =>
+            {
+                if (bound[index] != null)
+                    Racoon.Feedback.Vibration.Haptics.Play(bound[index].Controller,
+                        Racoon.Feedback.Vibration.HapticPresets.RouletteTick, 0.8f + 0.5f * progress);
+            };
             presenters[i].RouletteStopped += () =>
             {
-                if (bound[index] != null) PlayerRumble.Rumble(bound[index].Controller, .15f, .35f, .1f);
+                if (bound[index] != null)
+                    Racoon.Feedback.Vibration.Haptics.Play(bound[index].Controller, Racoon.Feedback.Vibration.HapticPresets.RouletteStop);
             };
             actionHandlers[i] = state => OnAction(index, state);
             stateHandlers[i] = (_, state) => OnState(index, state);
@@ -168,7 +176,12 @@ namespace Racoon.UI.HUD
                 standings.StreakChanged -= OnStreakChanged;
                 standings.LeaderChanged -= RefreshLeader;
             }
-            for (int i = 0; i < slotCount; i++) Unbind(i); // sin tocar las piezas: puede estar descargándose la escena
+            for (int i = 0; i < slotCount; i++)
+            {
+                Unbind(i); // sin tocar las piezas: puede estar descargándose la escena
+                // Las corrutinas de la ruleta mueren al desactivarse: que el icono no se quede en silueta.
+                presenters[i]?.CancelItemAnimations();
+            }
         }
 
         void OnValidate()
@@ -248,7 +261,7 @@ namespace Racoon.UI.HUD
             string state = $"MatchTimer de «{matchTimer.name}»: en red {YesNo(matchTimer.IsSpawned)}, en marcha {YesNo(matchTimer.IsRunning)}, " +
                            $"terminado {YesNo(matchTimer.IsFinished)}, quedan {matchTimer.TimeRemaining:0.0} s de {matchTimer.Duration:0} s; " +
                            $"este equipo es {(network.IsHost ? "host" : network.IsServer ? "servidor" : "cliente")}";
-            if (matchTimer.IsRunning || matchTimer.IsFinished) Debug.Log($"HUD: el tiempo corre ({state}).", this);
+            if (matchTimer.IsRunning || matchTimer.IsFinished) Racoon.GameLog.Log($"HUD: el tiempo corre ({state}).", this);
             else Debug.LogWarning($"HUD: el tiempo NO corre ({state}). Sin «en red», al MatchTimer le falta el NetworkObject o no se ha " +
                                   "spawneado; sin «en marcha», no se ha llamado a ServerStartMatch (¿Auto Start desactivado?).", this);
         }
@@ -329,7 +342,7 @@ namespace Racoon.UI.HUD
             if (vfx) presenter.SetColor(vfx.WindTint);
             var definition = FindCharacter(standing.Loot.NetworkObject, out var label);
             string nickname = label != null && !string.IsNullOrEmpty(label.nickname) ? label.nickname
-                : definition ? definition.displayName?.ToUpperInvariant() : null;
+                : definition ? definition.DisplayName?.ToUpperInvariant() : null;
             presenter.SetNickname(nickname);
             presenter.SetIllustration(label != null && label.illustration ? label.illustration
                 : definition ? definition.portrait : null);
@@ -443,7 +456,8 @@ namespace Racoon.UI.HUD
                     for (int id = 0; id < database.Count; id++)
                     {
                         var item = database.Get(id);
-                        if (ItemModelIcons.Has(item)) itemPool.Add(item);
+                        // Solo los que pueden salir en este modo (en local, sin tomate).
+                        if (ItemModelIcons.Has(item) && ItemBox.IsEnabledInThisMode(item)) itemPool.Add(item);
                     }
             }
             return itemPool;

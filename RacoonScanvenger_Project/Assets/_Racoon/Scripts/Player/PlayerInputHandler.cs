@@ -68,6 +68,11 @@ namespace Racoon.Player
 
         public bool UseHeld { get; private set; }      // Botón oeste
         public event Action DashPressed;               // Botón este / Espacio
+        /// <summary>
+        /// Los valores se han puesto a cero sin que el jugador soltara nada (input desactivado, mando desconectado,
+        /// cambio de dispositivo). Quien espere a «soltar» un botón (golpe cargado, apuntar) debe cancelar, no actuar.
+        /// </summary>
+        public event Action InputReset;
         /// <summary>Se lanza cada vez que cambia el dispositivo que controla al jugador.</summary>
         public event Action<InputDevice> DevicePaired;
         /// <summary>Solo cuando cambia la familia (teclado ↔ PlayStation ↔ Xbox...). Para iconos.</summary>
@@ -344,6 +349,7 @@ namespace Racoon.Player
             DashHeld = false;
             UseItemHeld = false;
             AimStick = Vector2.zero;
+            InputReset?.Invoke();
         }
 
         void OnInteract(InputAction.CallbackContext _) =>

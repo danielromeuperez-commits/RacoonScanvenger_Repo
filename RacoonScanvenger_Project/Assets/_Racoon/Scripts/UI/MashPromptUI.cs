@@ -14,12 +14,14 @@ namespace Racoon.UI
     /// Montaje: en la raíz de PF_HUD_AvisoMachacar (un Canvas Screen Space - Camera), que va anidado dentro de cada
     /// prefab de jugador (lo monta Racoon > UI > Montar aviso de machacar). Edita PF_HUD_AvisoMachacar y cambia en los
     /// tres: las piezas se pueden mover, escalar y retocar; la animación es relativa a cómo estén colocadas.
-    /// Solo lo ve el jugador local, fijo en la parte de abajo de la pantalla (arriba está el HUD de la partida y
-    /// encima del personaje lo tapa); en los demás clientes no se enciende.
+    /// Solo lo ve el jugador local, flotando al lado de su personaje (como el anillo de la bolsa); en pantalla
+    /// compartida los avisos se apartan entre ellos. En los demás clientes no se enciende.
     /// Datos: PlayerController.ItemRecoveryStarted / ItemRecoveryMashed / ItemRecoveryFinished e ItemRecoveryNormalized.
     /// </summary>
     // Sin [RequireComponent(typeof(Canvas))]: al cargar un MashPromptUI que no estaba en un Canvas, Unity convertía esa
     // raíz (la del jugador) en RectTransform + Canvas World Space, y el aviso dejaba de verse.
+    // Después de que la cámara (Cinemachine) se mueva en el frame, para ir pegado al personaje sin tirones.
+    [DefaultExecutionOrder(1000)]
     public class MashPromptUI : MonoBehaviour
     {
         [Tooltip("Vacío = el del jugador en el que está anidado.")]
@@ -64,9 +66,24 @@ namespace Racoon.UI
         [Tooltip("Temblor del rótulo al pulsar (px).")]
         [SerializeField] float labelShake = 8f;
 
-        [Header("Posición")]
-        [Tooltip("Dónde va en pantalla (0-1, como el viewport): centrado y en la parte de abajo, lejos del HUD de arriba.")]
-        [SerializeField] Vector2 screenPosition = new(0.5f, 0.24f);
+        [Header("Posición (flota junto al personaje, como el anillo de la bolsa)")]
+        [Tooltip("Altura de la cabeza sobre los pies (m). Fija, para que no se mueva con la animación.")]
+        [SerializeField] float headHeight = 0.55f;
+        [Tooltip("Desplazamiento en pantalla desde la cabeza (px a 2560×1440): a su izquierda, donde va el glifo de " +
+                 "robar (la bolsa va a la derecha).")]
+        [SerializeField] Vector2 screenOffset = new(-170f, 10f);
+        [Tooltip("Tamaño del aviso flotando (el prefab está hecho a tamaño grande, de cuando iba fijo abajo).")]
+        [SerializeField, Range(0.1f, 1f)] float followScale = 0.42f;
+        [Tooltip("Margen con los bordes de la pantalla (px).")]
+        [SerializeField] float screenMargin = 90f;
+        [Tooltip("Pantalla compartida: rapidez con la que se aparta de otro aviso que pisa.")]
+        [SerializeField, Min(1f)] float separationSharpness = 14f;
+
+        // Avisos encendidos ahora mismo: en pantalla compartida se apartan entre ellos para no solaparse.
+        static readonly System.Collections.Generic.List<MashPromptUI> shown = new();
+        Vector2 sharedDesired;      // dónde querría ir (sin apartarse), en unidades del canvas
+        Vector2 sharedCurrent;      // cuánto se está apartando ahora
+        bool sharedPlaced;
 
         Canvas canvas;
         RectTransform canvasRect, glyphRect, burstRect, labelRect;
@@ -135,10 +152,18 @@ namespace Racoon.UI
             controller.ItemRecoveryMashed += OnMashed;
             controller.ItemRecoveryFinished += OnFinished;
             if (input != null) input.ActiveKindChanged += OnKindChanged;
+            Localization.Loc.Changed += OnLanguageChanged;
+        }
+
+        // Hay glifos con texto (ESPACIO / SPACE).
+        void OnLanguageChanged()
+        {
+            if (visible) OnKindChanged(input != null ? input.ActiveKind : InputDeviceKind.KeyboardMouse);
         }
 
         void OnDisable()
         {
+            Localization.Loc.Changed -= OnLanguageChanged;
             if (controller != null)
             {
                 controller.ItemRecoveryStarted -= OnStarted;
@@ -148,6 +173,7 @@ namespace Racoon.UI
             }
             if (content != null) content.gameObject.SetActive(false);
             visible = false;
+            shown.Remove(this);
         }
 
         // ---------------- Eventos ----------------
@@ -168,6 +194,8 @@ namespace Racoon.UI
 
             content.gameObject.SetActive(true);
             visible = true;
+            sharedPlaced = false;
+            if (!shown.Contains(this)) shown.Add(this);
             showTime = Time.time;
             hideTime = -1f;
             shownFill = 0f;
@@ -221,11 +249,13 @@ namespace Racoon.UI
             if (leave >= 1f)
             {
                 visible = false;
+                shown.Remove(this);
                 content.gameObject.SetActive(false);
                 return;
             }
             if (group != null) group.alpha = 1f - FlatFx.InCubic(leave);
-            content.localScale = contentScale * (appear * (1f + 0.25f * FlatFx.OutCubic(leave)));
+            content.localScale = contentScale * (appear * (1f + 0.25f * FlatFx.OutCubic(leave)) *
+                                                 followScale);
 
             Place();
 
@@ -272,10 +302,103 @@ namespace Racoon.UI
             }
         }
 
+        static bool SharedScreen => Racoon.Network.GameSession.SharedScreen;
+
         void Place()
         {
-            // Relativo al tamaño del canvas: el mismo sitio con cualquier resolución.
-            content.anchoredPosition = Vector2.Scale(screenPosition - new Vector2(0.5f, 0.5f), canvasRect.rect.size);
+            // Pegado a su personaje, como el anillo de la bolsa (sin retraso: el sitio del personaje en pantalla tal
+            // cual). En pantalla compartida, además, se aparta de los demás avisos si se pisan (eso sí, suavizado).
+            if (!UpdateDesired(out Vector2 half)) return;
+            Vector2 push = Vector2.zero;
+            if (SharedScreen) push = SeparationFrom(half);
+            if (!sharedPlaced)
+            {
+                sharedCurrent = push;
+                sharedPlaced = true;
+            }
+            sharedCurrent = Vector2.Lerp(sharedCurrent, push, 1f - Mathf.Exp(-separationSharpness * Time.unscaledDeltaTime));
+
+            Vector2 mySize = HalfSize();
+            Vector2 target = sharedDesired + sharedCurrent;
+            float limitX = Mathf.Max(0f, half.x - Mathf.Max(screenMargin, mySize.x));
+            float limitY = Mathf.Max(0f, half.y - Mathf.Max(screenMargin, mySize.y));
+            content.anchoredPosition = new Vector2(Mathf.Clamp(target.x, -limitX, limitX), Mathf.Clamp(target.y, -limitY, limitY));
+        }
+
+        // Cuánto apartarse de los otros avisos encendidos (de los otros se usa su sitio de este frame o del anterior:
+        // con el suavizado no se nota).
+        Vector2 SeparationFrom(Vector2 half)
+        {
+            Vector2 target = Vector2.zero;
+            Vector2 mySize = HalfSize();
+            foreach (MashPromptUI other in shown)
+            {
+                if (other == this || other == null || !other.visible || !other.sharedPlaced) continue;
+                Vector2 otherSize = other.HalfSize();
+                Vector2 delta = sharedDesired - other.sharedDesired;
+                float overlapX = mySize.x + otherSize.x - Mathf.Abs(delta.x);
+                float overlapY = mySize.y + otherSize.y - Mathf.Abs(delta.y);
+                if (overlapX <= 0f || overlapY <= 0f) continue;
+                // Cada uno se aparta la mitad por el eje que menos se pisan, hacia su lado (los dos lo calculan
+                // igual: no tiemblan). Si están justo uno encima del otro, desempata el id.
+                float tie = GetInstanceID() < other.GetInstanceID() ? -1f : 1f;
+                if (overlapY < overlapX * 0.6f)
+                    target.y += (Mathf.Abs(delta.y) > 0.5f ? Mathf.Sign(delta.y) : tie) * overlapY * 0.5f;
+                else
+                    target.x += (Mathf.Abs(delta.x) > 0.5f ? Mathf.Sign(delta.x) : tie) * overlapX * 0.5f;
+            }
+            return target;
+        }
+
+        /// <summary>
+        /// Cuánto tiene que moverse otro aviso (centro y medio tamaño en píxeles respecto al centro de la cámara
+        /// <paramref name="cam"/>) para no pisar ningún «¡MACHACA!» encendido en esa cámara. Este manda: no se aparta.
+        /// Lo usa el aviso de saquear (LootPromptUI) en multijugador local.
+        /// </summary>
+        public static Vector2 AvoidanceInPixels(Camera cam, Vector2 center, Vector2 half, float gap)
+        {
+            Vector2 push = Vector2.zero;
+            foreach (MashPromptUI other in shown)
+            {
+                if (other == null || !other.visible || !other.sharedPlaced || other.content == null) continue;
+                Camera otherCam = other.canvas.worldCamera != null ? other.canvas.worldCamera : Camera.main;
+                if (otherCam != cam) continue;
+                float scale = Mathf.Max(other.canvas.scaleFactor, 0.0001f);
+                Vector2 otherCenter = other.content.anchoredPosition * scale;
+                Vector2 otherHalf = other.HalfSize() * scale + new Vector2(gap, gap);
+                Vector2 delta = center + push - otherCenter;
+                float overlapX = half.x + otherHalf.x - Mathf.Abs(delta.x);
+                float overlapY = half.y + otherHalf.y - Mathf.Abs(delta.y);
+                if (overlapX <= 0f || overlapY <= 0f) continue;
+                // Por el eje que menos se pisan, hacia su lado (justo encima: hacia arriba / a la izquierda).
+                if (overlapY < overlapX)
+                    push.y += (Mathf.Abs(delta.y) > 0.5f ? Mathf.Sign(delta.y) : 1f) * overlapY;
+                else
+                    push.x += (Mathf.Abs(delta.x) > 0.5f ? Mathf.Sign(delta.x) : -1f) * overlapX;
+            }
+            return push;
+        }
+
+        // Medio tamaño del aviso en unidades del canvas (con la escala de flotar junto al personaje).
+        Vector2 HalfSize() =>
+            Vector2.Scale(content.rect.size, new Vector2(Mathf.Abs(contentScale.x), Mathf.Abs(contentScale.y))) *
+            (0.5f * followScale);
+
+        // Dónde iría (al lado de la cabeza de su personaje, en unidades del canvas con el centro de la cámara = 0).
+        // Directo de píxeles, sin pasar por el transform del canvas, que puede ir un frame por detrás de la cámara.
+        bool UpdateDesired(out Vector2 half)
+        {
+            half = Vector2.zero;
+            Camera cam = canvas.worldCamera != null ? canvas.worldCamera : Camera.main;
+            if (cam == null) return false;
+            if (canvas.worldCamera == null) canvas.worldCamera = cam;
+            float scale = Mathf.Max(canvas.scaleFactor, 0.0001f);
+            Rect pixels = cam.pixelRect;
+            half = pixels.size * 0.5f / scale;
+            Vector3 screen = cam.WorldToScreenPoint(controller.transform.position + Vector3.up * headHeight);
+            if (screen.z < 0f) return false;
+            sharedDesired = (new Vector2(screen.x, screen.y) - pixels.center) / scale + screenOffset;
+            return true;
         }
     }
 }

@@ -261,9 +261,23 @@ namespace Racoon.Cameras
         /// Pone el juego de esta máquina a <paramref name="scale"/> durante <paramref name="seconds"/> reales.
         /// Si ya hay uno, se queda el más largo y el más lento. Solo actúa si el juego va a velocidad normal.
         /// </summary>
+        static bool IsOnlineHostWithRemotes
+        {
+            get
+            {
+                var network = Unity.Netcode.NetworkManager.Singleton;
+                return network != null && network.IsListening && network.IsServer &&
+                       network.ConnectedClientsIds.Count > 1;
+            }
+        }
+
         public static void Hitstop(float seconds, float scale = 0.05f)
         {
             if (!HitstopEnabled || seconds <= 0f || GlobalIntensity <= 0f) return;
+            // Host online con clientes remotos: Time.timeScale frena TODA su simulación (física, timers del servidor,
+            // movimiento de los bots) y los remotos ven tirones en todo lo que no es suyo. Ahí no hay hitstop; el
+            // resto de efectos del golpe (FOV, viñeta, temblor) siguen. En local y en clientes sí.
+            if (IsOnlineHostWithRemotes) return;
             EnsureRunner();
             bool active = hitstopEnd > 0f;
             if (!active)
@@ -275,6 +289,17 @@ namespace Racoon.Cameras
             else hitstopScale = Mathf.Min(hitstopScale, scale);
             hitstopEnd = Mathf.Max(hitstopEnd, Time.unscaledTime + seconds);
             Time.timeScale = Mathf.Clamp01(hitstopScale);
+        }
+
+        /// <summary>
+        /// Corta el hitstop en curso devolviendo el tiempo a como estaba antes. Lo llama la pausa antes de poner
+        /// Time.timeScale = 0, para que al acabar el hitstop no «despause» el juego restaurando la escala.
+        /// </summary>
+        public static void CancelHitstop()
+        {
+            if (hitstopEnd <= 0f) return;
+            hitstopEnd = -1f;
+            Time.timeScale = timeScaleBefore;
         }
 
         // Se crea al empezar (y no al primer efecto) para que el canvas se vea en la jerarquía desde el principio.

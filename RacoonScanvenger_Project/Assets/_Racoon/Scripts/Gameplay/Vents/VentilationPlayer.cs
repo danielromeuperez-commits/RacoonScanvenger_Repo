@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+Ôªøusing System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -13,14 +13,14 @@ namespace Racoon.Player
         [Header("Movimiento suave entre vents")]
         [SerializeField, Min(0.05f)] float ventMoveDuration = 0.22f;
 
-        [Header("Cooldowns y tiempos de ventilaciÛn (segundos)")]
+        [Header("Cooldowns y tiempos de ventilaci√≥n (segundos)")]
         [Tooltip("Tiempo de espera tras SALIR antes de poder volver a entrar a una vent. 0 = sin cooldown.")]
         [SerializeField, Min(0f)] public float ventInteractCooldown = 10f;
 
-        [Tooltip("Tiempo mÌnimo dentro de una vent antes de poder salir manualmente (evita salidas accidentales inmediatas).")]
+        [Tooltip("Tiempo m√≠nimo dentro de una vent antes de poder salir manualmente (evita salidas accidentales inmediatas).")]
         [SerializeField, Min(0f)] float minExitDelay = 0.15f;
 
-        [Tooltip("Tiempo m·ximo que puedes permanecer dentro de una vent antes de salir autom·ticamente. 0 = sin lÌmite.")]
+        [Tooltip("Tiempo m√°ximo que puedes permanecer dentro de una vent antes de salir autom√°ticamente. 0 = sin l√≠mite.")]
         [SerializeField, Min(0f)] public float maxInsideVentDuration = 10f;
 
         PlayerController player;
@@ -101,7 +101,7 @@ namespace Racoon.Player
 
             insideVentTimer += dt;
 
-            // Salida autom·tica al superar el tiempo m·ximo
+            // Salida autom√°tica al superar el tiempo m√°ximo
             if (maxInsideVentDuration > 0f && insideVentTimer >= maxInsideVentDuration)
             {
                 ExitVent(triggerInteractCooldown: true);
@@ -149,7 +149,7 @@ namespace Racoon.Player
         {
             if (!IsSpawned || !IsOwner) return false;
 
-            // Salida manual si ya est· dentro
+            // Salida manual si ya est√° dentro
             if (currentVent != null)
             {
                 if (insideVentTimer < minExitDelay) return true;
@@ -157,7 +157,7 @@ namespace Racoon.Player
                 return true;
             }
 
-            // Entrada solo si no est· en cooldown de reentrada
+            // Entrada solo si no est√° en cooldown de reentrada
             if (interactCooldownTimer > 0f) return false;
 
             VentilationPoint closest = GetClosestVent();

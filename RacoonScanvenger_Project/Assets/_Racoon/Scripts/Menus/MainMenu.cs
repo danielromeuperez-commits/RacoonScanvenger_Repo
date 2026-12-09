@@ -223,7 +223,7 @@ public class MainMenu : MonoBehaviour
     public void Play()
     {
         if (AudioManager.Instance != null)
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
 
         mainButtons.SetActive(false);
         gameModePanel.SetActive(true);
@@ -238,7 +238,7 @@ public class MainMenu : MonoBehaviour
     public void BackToMainMenu()
     {
         if (AudioManager.Instance != null)
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
 
         gameModePanel.SetActive(false);
         mainButtons.SetActive(true);
@@ -253,7 +253,7 @@ public class MainMenu : MonoBehaviour
     public void Multiplayer()
     {
         if (AudioManager.Instance != null)
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
 
         // En la escena de juego se elige: multijugador local (una pantalla) u online.
         Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Online);
@@ -270,7 +270,7 @@ public class MainMenu : MonoBehaviour
         if (Racoon.Network.GameSession.LocalModesLocked) return;
 
         if (AudioManager.Instance != null)
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
 
         // La escena de juego abre directamente la preparación: número de jugadores (tú + IA) y personaje.
         Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Singleplayer);
@@ -297,7 +297,7 @@ public class MainMenu : MonoBehaviour
     public void TrainingMode()
     {
         if (AudioManager.Instance != null)
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
 
         // La escena de entrenamiento abre directamente la selección de personaje (un jugador, sin IA ni reloj).
         Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Training);
@@ -335,9 +335,9 @@ public class MainMenu : MonoBehaviour
     public void QuitGame()
     {
         if (AudioManager.Instance != null)
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
 
-        Debug.Log("Cerrando juego...");
+        Racoon.GameLog.Log("Cerrando juego...");
 
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;

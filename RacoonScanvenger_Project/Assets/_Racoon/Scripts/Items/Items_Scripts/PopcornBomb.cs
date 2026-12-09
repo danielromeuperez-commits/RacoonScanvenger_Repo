@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Racoon.Feedback;
+using Racoon.Feedback.Vibration;
 using Racoon.Player;
 using Racoon.VFX;
 using Unity.Netcode;
@@ -13,12 +14,12 @@ namespace Racoon.Items
     /// El SERVIDOR decide quién la lleva, cuándo pasa de mano y cuándo explota; los clientes leen dos variables
     /// (quién la lleva y el momento de la explosión, en reloj del servidor) y la dibujan EN el jugador: nunca encima
     /// de la cabeza (con el tiro de cámara del gameplay no se ve).
+    /// El objeto se gasta al encenderla: la bolsa no ocupa hueco en el inventario de nadie.
     ///  - Pasar: si quien la lleva le da un puñetazo a un rival (el golpe llega de verdad: un dash que lo esquiva no
-    ///    cuenta), el objeto pasa de su inventario al del rival y la bolsa salta a su espalda. Si el rival ya llevaba
-    ///    el inventario lleno, le quita uno de sus objetos y se lo da al que pasa la bolsa (intercambio).
+    ///    cuenta), la bolsa salta a la espalda del rival (si no lleva ya otra encendida).
     ///    Durante <see cref="passBackCooldown"/> no se puede devolver. La mecha sigue donde iba: pasarla NO la reinicia.
-    ///  - Explotar: se quita el objeto del inventario, quien la lleva queda tirado (machacar Dash) y suelta parte del loot.
-    /// Para que se vea bien desde la cámara del gameplay: bolsa grande a la espalda (se esconde si la lleva en la mano)
+    ///  - Explotar: quien la lleva queda tirado (machacar Dash) y suelta parte del loot.
+    /// Para que se vea bien desde la cámara del gameplay: bolsa grande a la espalda
     /// que late y se pone roja, palomitas saltando cada vez más seguido y un anillo en el suelo que se va vaciando con
     /// la mecha (amarillo a rojo, parpadea al final). Placeholder: cilindros (hijo <see cref="visual"/>).
     /// </summary>
@@ -88,6 +89,8 @@ namespace Racoon.Items
         // Clientes
         ulong shownHolderId = ulong.MaxValue;
         PlayerController shownHolder;
+        readonly object panicKey = new();
+        float nextPanicFlash;
         Vector3 hopFrom;
         float hopStart = -99f;
         Vector3 visualRestScale;
@@ -133,7 +136,7 @@ namespace Racoon.Items
             if (!IsServer) return;
             item = popcornItem;
             holderId.Value = holder.NetworkObjectId;
-            explodeAt.Value = NetworkManager.ServerTime.Time + fuseTime;
+            explodeAt.Value = Racoon.GameClock.Now + fuseTime;
             fuseLength.Value = fuseTime;
             passLockUntil = Time.time + passBackCooldown;
         }
@@ -144,7 +147,7 @@ namespace Racoon.Items
                 ? found.GetComponent<PlayerController>()
                 : null;
 
-        float Remaining => IsSpawned ? (float)(explodeAt.Value - NetworkManager.ServerTime.Time) : 0f;
+        float Remaining => IsSpawned ? (float)(explodeAt.Value - Racoon.GameClock.Now) : 0f;
 
         // ---------------- Servidor ----------------
 
@@ -166,34 +169,9 @@ namespace Racoon.Items
 
         void ServerPass(PlayerController from, PlayerController to)
         {
-            PlayerInventory toInventory = to.Inventory, fromInventory = from.Inventory;
-            if (item == null || toInventory == null || fromInventory == null) return;
-
-            // Ya lleva otra bolsa de palomitas (no se repiten objetos): no se pasa, el golpe es normal.
-            if (toInventory.Contains(item)) return;
-
-            // Inventario lleno: le quitamos uno (mejor el que no lleva en la mano) y se lo damos al que pasa la bolsa.
-            ItemData swapped = null;
-            if (toInventory.IsFull)
-            {
-                int slot = toInventory.Count > 1 && toInventory.HasEquipped
-                    ? (toInventory.EquippedSlot + 1) % toInventory.Count
-                    : toInventory.Count - 1;
-                swapped = toInventory.GetItemAt(slot);
-                toInventory.ServerRemoveItem(swapped);
-            }
-
-            fromInventory.ServerRemoveItem(item);
-            if (!toInventory.ServerTryAddItem(item))
-            {
-                // No debería pasar; por si acaso la bolsa vuelve a quien la tenía.
-                fromInventory.ServerTryAddItem(item);
-                if (swapped != null) toInventory.ServerTryAddItem(swapped);
-                return;
-            }
-
-            if (swapped != null && !fromInventory.Contains(swapped))
-                fromInventory.ServerTryAddItem(swapped);
+            // Ya lleva otra bolsa encendida: no se pasa, el golpe es normal. (La bolsa no ocupa inventario: el objeto
+            // se gastó al encenderla, así que no hay nada que mover entre inventarios.)
+            if (IsArmedOn(to)) return;
 
             holderId.Value = to.NetworkObjectId;
             passLockUntil = Time.time + passBackCooldown;
@@ -207,8 +185,8 @@ namespace Racoon.Items
             {
                 PlayerController holder = Find(holderId.Value);
 
-                // Quien la llevaba se ha ido de la partida (o ya no tiene el objeto): la bolsa desaparece.
-                if (holder == null || (item != null && !holder.Inventory.Contains(item)))
+                // Quien la llevaba se ha ido de la partida: la bolsa desaparece.
+                if (holder == null)
                 {
                     exploded = true;
                     NetworkObject.Despawn(true);
@@ -223,16 +201,11 @@ namespace Racoon.Items
         void ServerExplode(PlayerController holder)
         {
             exploded = true;
-            holder.Inventory.ServerRemoveItem(item);
-            holder.ServerApplyItemStun(explodeStunDuration);
-
-            // Con el chile no le pasa nada (ServerApplyItemStun ya lo ignora) ni pierde loot.
-            if (explodeLootDropFraction > 0f && !holder.IsChiliActive && holder.TryGetComponent(out PlayerLoot loot))
-            {
-                Vector3 direction = Random.insideUnitSphere;
-                direction.y = 0f;
-                loot.ServerDropLoot(direction, explodeLootDropFraction);
-            }
+            // Con el chile no le pasa nada ni pierde loot; lo que se le cae lo suelta el jugador solo si de verdad
+            // queda aturdido (ServerApplyItemStun lo confirma con su dueño).
+            Vector3 direction = Random.insideUnitSphere;
+            direction.y = 0f;
+            holder.ServerApplyItemStun(explodeStunDuration, false, explodeLootDropFraction, direction);
 
             ExplodedRpc(holder.NetworkObjectId, visual.position);
             Invoke(nameof(DespawnNow), DespawnDelay);
@@ -267,6 +240,15 @@ namespace Racoon.Items
                 return;
             }
 
+            // Dentro de un conducto la bolsa y el anillo delataban dónde estaba el jugador escondido.
+            bool inVent = shownHolder.IsHiddenInVent;
+            if (visualRenderer != null) visualRenderer.forceRenderingOff = inVent;
+            if (inVent)
+            {
+                SetRingVisible(false);
+                return;
+            }
+
             Transform holder = shownHolder.transform;
             Vector3 back = Vector3.ProjectOnPlane(-holder.forward, Vector3.up);
             back = back.sqrMagnitude > 0.0001f ? back.normalized : Vector3.back;
@@ -283,14 +265,11 @@ namespace Racoon.Items
             float rate = Mathf.Lerp(14f, 2.5f, left);
             float pulse = Mathf.Max(0f, Mathf.Sin(Time.time * rate));
 
-            // Bolsa: late, se tambalea y se pone roja. Si la lleva en la mano (objeto equipado), la de la espalda no sale.
-            bool inHand = shownHolder.Inventory != null && shownHolder.Inventory.EquippedItem != null &&
-                          shownHolder.Inventory.EquippedItem.Effect is PopcornEffect;
+            // Bolsa: late, se tambalea y se pone roja. Siempre a la espalda (el objeto ya no está en el inventario).
             visual.localScale = visualRestScale * (1f + 0.18f * pulse);
             visual.localRotation = Quaternion.Euler(Mathf.Sin(Time.time * rate * 0.5f) * 10f, 0f, Mathf.Cos(Time.time * rate * 0.4f) * 8f);
             if (visualRenderer != null)
             {
-                foreach (Renderer r in bagRenderers) if (r != null) r.enabled = !inHand;
                 bagBlock ??= new MaterialPropertyBlock();
                 Color bag = Color.Lerp(Color.white, fusePanicColor, (1f - left) * (0.4f + 0.6f * pulse));
                 bagBlock.SetColor(FlatFx.BaseColorId, bag);
@@ -319,11 +298,35 @@ namespace Racoon.Items
                 nextPop = Time.time + 1f / Mathf.Lerp(popsPerSecond.y, popsPerSecond.x, left);
                 Vector3 velocity = Random.insideUnitSphere * 1.5f + Vector3.up * Random.Range(2.5f, 4f);
                 FlyAwayDebris kernel = FlyAwayDebris.Spawn(visualRenderer, velocity, 720f, 0.5f);
+                // Quien la lleva siente cada palomita que salta, cada vez más fuerte.
+                if (shownHolder.IsLocalHuman)
+                    Haptics.Play(shownHolder, HapticPresets.PopcornPop, 0.7f + 0.5f * (1f - left), Random.Range(-0.4f, 0.4f));
                 if (kernel != null)
                 {
-                    if (inHand) kernel.transform.position = holder.position + Vector3.up * 0.5f;
                     kernel.transform.localScale *= Random.Range(0.18f, 0.28f);
                 }
+            }
+
+            UpdateHolderHaptics(remaining, panic, rate, pulse);
+        }
+
+        // Mando de quien la lleva: en los últimos segundos un temblor que agobia (a propósito) al ritmo del latido de
+        // la bolsa, y la barra de luz parpadeando en rojo.
+        void UpdateHolderHaptics(float remaining, bool panic, float rate, float pulse)
+        {
+            bool local = shownHolder != null && shownHolder.IsLocalHuman;
+            if (!local || !panic)
+            {
+                Haptics.ClearContinuous(panicKey);
+                return;
+            }
+            float urgency = 1f - Mathf.Clamp01(remaining / Mathf.Max(panicTime, 0.1f));
+            Haptics.SetContinuous(shownHolder, panicKey, 0.20f + 0.40f * urgency, 0.15f + 0.35f * urgency, 16f,
+                pulseHz: rate / (2f * Mathf.PI), pulseDuty: 0.5f, jitter: 0.3f, lowHz: 60f, highHz: 300f, intense: true);
+            if (pulse > 0.95f && Time.time >= nextPanicFlash)
+            {
+                nextPanicFlash = Time.time + 0.2f;
+                Haptics.FlashLight(shownHolder, new Color(1f, 0.1f, 0.05f), 0.18f);
             }
         }
 
@@ -347,6 +350,7 @@ namespace Racoon.Items
         public override void OnDestroy()
         {
             armed.Remove(this);
+            Haptics.ClearContinuous(panicKey, true);
             if (fuseRing != null) Destroy(fuseRing.Transform.gameObject);
             if (fuseRingBack != null) Destroy(fuseRingBack.Transform.gameObject);
             base.OnDestroy();
@@ -356,8 +360,20 @@ namespace Racoon.Items
         void PassedRpc(ulong toId)
         {
             PlayerController to = Find(toId);
+            // Quien la tenía (todavía es la que se ve: el cambio se aplica en LateUpdate) respira aliviado.
+            PlayerController from = shownHolder;
             passSfx.Play(to != null ? to.transform.position : transform.position);
-            if (to != null && to.IsOwner) PlayerRumble.Rumble(to, 0.25f, 0.35f, 0.15f);
+            if (from != null && from != to)
+            {
+                Haptics.Play(from, HapticPresets.PopcornPassed, 0.8f);
+                Haptics.Play(from, HapticPresets.Relief, 1.2f);
+            }
+            if (to != null)
+            {
+                Haptics.Play(to, HapticPresets.PopcornPassed);
+                Haptics.FlashLight(to, new Color(1f, 0.25f, 0.05f), 0.3f);
+            }
+            Haptics.ClearContinuous(panicKey);
         }
 
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
@@ -380,7 +396,14 @@ namespace Racoon.Items
             SetRingVisible(false);
 
             PlayerController holder = Find(holderObjectId);
-            if (holder != null && holder.IsOwner) PlayerRumble.Rumble(holder, 0.8f, 0.8f, 0.35f);
+            // Lo más fuerte del juego para quien la tenía; los que estén cerca notan la onda.
+            Haptics.ClearContinuous(panicKey, true);
+            if (holder != null)
+            {
+                Haptics.Play(holder, HapticPresets.PopcornBlast);
+                Haptics.FlashLight(holder, new Color(1f, 0.85f, 0.4f), 0.6f);
+            }
+            Haptics.PlayNear(position, HapticPresets.PopcornBlast, 7f, 0.35f, holder);
 
             if (flatMaterial != null) ItemFlashFx.Spawn(position, flatMaterial, flashColor);
         }

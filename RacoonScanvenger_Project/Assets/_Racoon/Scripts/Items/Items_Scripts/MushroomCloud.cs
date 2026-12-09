@@ -106,9 +106,40 @@ namespace Racoon.Items
             if (IsServer) thrower = player;
         }
 
-        void OnCollisionEnter(Collision collision)
+        void OnCollisionEnter(Collision collision) => HandleContact(collision);
+
+        // Apoyado encima de un mueble sin un choque nuevo (salto bloqueado): sigue intentando bajar.
+        void OnCollisionStay(Collision collision) => HandleContact(collision);
+
+        void FixedUpdate()
+        {
+            if (IsServer && !burst) Bounce.TrackVelocity();
+        }
+
+        ItemFurnitureBounce bounce;
+        ItemFurnitureBounce Bounce => bounce ??= new ItemFurnitureBounce(body);
+
+        void HandleContact(Collision collision)
         {
             if (!IsServer || burst) return;
+
+            // Contra un jugador o una pared revienta como siempre. Encima de un mueble (estantería, puesto...) no: da
+            // saltitos en la misma dirección hasta llegar al suelo y revienta allí, donde la nube alcanza a la gente.
+            if (collision.collider.GetComponentInParent<PlayerController>() == null)
+            {
+                for (int i = 0; i < collision.contactCount; i++)
+                {
+                    ContactPoint contact = collision.GetContact(i);
+                    if (contact.normal.y < 0.5f) continue;
+                    if (Bounce.TryBounce(contact.point, collision.collider))
+                    {
+                        launchTime = Time.time;   // que no reviente en el aire entre salto y salto
+                        return;
+                    }
+                    break;
+                }
+            }
+
             ServerBurst();
         }
 
@@ -134,7 +165,7 @@ namespace Racoon.Items
                 point = hit.point;
             }
             transform.SetPositionAndRotation(point, Quaternion.identity);
-            BurstRpc(point);
+            BurstRpc(point, thrower != null ? thrower.NetworkObjectId : ulong.MaxValue);
         }
 
         void Update()
@@ -180,12 +211,21 @@ namespace Racoon.Items
         // ---------------- Visual (todos los clientes) ----------------
 
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
-        void BurstRpc(Vector3 point)
+        void BurstRpc(Vector3 point, ulong throwerId)
         {
             burstPoint = point;
             burstVisualTime = Time.time;
             foreach (Renderer r in visual.GetComponentsInChildren<Renderer>(true)) r.enabled = false;
             burstSfx.Play(point);
+            // Aterriza: "puff" humeante para quien esté cerca (más flojo con la distancia y hacia su lado) y, aunque
+            // esté lejos, para quien la lanzó (confirma que ha caído).
+            PlayerController throwerPlayer = throwerId != ulong.MaxValue &&
+                NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(throwerId, out NetworkObject found)
+                ? found.GetComponent<PlayerController>() : null;
+            Racoon.Feedback.Vibration.Haptics.PlayNear(point, Racoon.Feedback.Vibration.HapticPresets.MushroomPuff, 8f, 1f, throwerPlayer);
+            if (throwerPlayer != null)
+                Racoon.Feedback.Vibration.Haptics.Play(throwerPlayer, Racoon.Feedback.Vibration.HapticPresets.MushroomPuff, 0.8f,
+                    Racoon.Feedback.Vibration.Haptics.PanFrom(throwerPlayer.transform, point));
             BuildCloud();
         }
 

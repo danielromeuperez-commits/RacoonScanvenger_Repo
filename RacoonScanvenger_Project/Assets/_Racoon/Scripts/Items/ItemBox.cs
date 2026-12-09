@@ -89,6 +89,11 @@ namespace Racoon.Items
         [Tooltip("SFX al tocarla con el INVENTARIO LLENO: «bzzt» de error corto y gracioso. Lo oyen todos, sale de la caja.")]
         [SerializeField] SfxCue inventoryFullSfx = new();
 
+        [Header("Remontada")]
+        [Tooltip("Cuánto por detrás del líder (0-1, ver BehindLeader) tiene que ir quien la coge para anunciarle «objeto de remontada».")]
+        [SerializeField, Range(0f, 1f)] float comebackBehindThreshold = 0.5f;
+        [SerializeField] Color comebackColor = new(0.55f, 1f, 0.6f);
+
         // Tiempos del «no-no» con el inventario lleno.
         const float ShakeTime = 0.4f, InventoryFullCooldown = 0.75f;
 
@@ -124,7 +129,8 @@ namespace Racoon.Items
         float nearness;
         float extraSpin;
         float shakeStart = -99f;
-        float lastInventoryFullTime = -99f;
+        // Último «no-no» por jugador (NetworkObjectId): uno con el inventario lleno no tapa el aviso de otro.
+        readonly System.Collections.Generic.Dictionary<ulong, float> lastInventoryFullTime = new();
 
         // Decoración fuera de la caja (no gira ni bota con ella).
         GameObject fxRoot;
@@ -191,7 +197,7 @@ namespace Racoon.Items
         }
 
         // Reloj común a todos los clientes (el del servidor); sin red, el local.
-        double SharedTime => IsSpawned ? NetworkManager.ServerTime.Time : Time.timeAsDouble;
+        double SharedTime => Racoon.GameClock.Now;
 
         void UpdateNearness()
         {
@@ -240,7 +246,13 @@ namespace Racoon.Items
             }
         }
 
-        void OnTriggerEnter(Collider other)
+        void OnTriggerEnter(Collider other) => TryPickup(other, true);
+
+        // Quien se queda encima con el inventario lleno y gasta un objeto la coge sin tener que salir y volver a entrar.
+        // El «no-no» solo sale al entrar (si no, sonaría cada 0,75 s mientras está encima).
+        void OnTriggerStay(Collider other) => TryPickup(other, false);
+
+        void TryPickup(Collider other, bool showRefusal)
         {
             // Solo el servidor puede recoger la caja.
             if (!IsServer || !available.Value)
@@ -255,12 +267,7 @@ namespace Racoon.Items
             // Inventario lleno: la caja no se coge y dice que no.
             if (player.Inventory.IsFull)
             {
-                if (Time.time - lastInventoryFullTime >= InventoryFullCooldown)
-                {
-                    lastInventoryFullTime = Time.time;
-                    InventoryFullRpc(player.NetworkObjectId);
-                }
-
+                TryRefuse(player, showRefusal);
                 return;
             }
 
@@ -270,17 +277,13 @@ namespace Racoon.Items
             // Ya lleva todos los objetos posibles (no se repiten): como con el inventario lleno.
             if (item == null && HasAnyItem())
             {
-                if (Time.time - lastInventoryFullTime >= InventoryFullCooldown)
-                {
-                    lastInventoryFullTime = Time.time;
-                    InventoryFullRpc(player.NetworkObjectId);
-                }
-
+                TryRefuse(player, showRefusal);
                 return;
             }
 
             if (item == null)
             {
+                if (!showRefusal) return;
                 Debug.LogWarning(
                     "ItemBox: no hay ningún ItemData válido en Possible Items.",
                     this
@@ -296,12 +299,22 @@ namespace Racoon.Items
             // La caja desaparece para todos (con su pop hacia quien la ha cogido).
             if (respawnTime > 0f)
             {
-                respawnAt.Value = NetworkManager.ServerTime.Time + respawnTime;
+                respawnAt.Value = Racoon.GameClock.Now + respawnTime;
                 StartCoroutine(RespawnAfterDelay());
             }
 
             available.Value = false;
-            PickedUpRpc(player.NetworkObjectId);
+            // Objeto de remontada: quien va muy por detrás del líder lo ve anunciado (la caja le ha echado una mano).
+            PickedUpRpc(player.NetworkObjectId, BehindLeader(player) >= comebackBehindThreshold);
+        }
+
+        void TryRefuse(PlayerController player, bool showRefusal)
+        {
+            if (!showRefusal) return;
+            ulong id = player.NetworkObjectId;
+            if (lastInventoryFullTime.TryGetValue(id, out float last) && Time.time - last < InventoryFullCooldown) return;
+            lastInventoryFullTime[id] = Time.time;
+            InventoryFullRpc(id);
         }
 
         IEnumerator RespawnAfterDelay()
@@ -316,7 +329,7 @@ namespace Racoon.Items
         {
             if (possibleItems == null) return false;
             foreach (ItemData item in possibleItems)
-                if (item != null) return true;
+                if (IsEnabledInThisMode(item)) return true;
             return false;
         }
 
@@ -333,7 +346,7 @@ namespace Racoon.Items
 
             foreach (ItemData item in possibleItems)
             {
-                if (item != null && !inventory.Contains(item))
+                if (CanGive(item, inventory))
                     total += item.BoxWeight(position, behind);
             }
 
@@ -344,7 +357,7 @@ namespace Racoon.Items
 
             foreach (ItemData item in possibleItems)
             {
-                if (item == null || inventory.Contains(item))
+                if (!CanGive(item, inventory))
                     continue;
 
                 pick -= item.BoxWeight(position, behind);
@@ -356,31 +369,46 @@ namespace Racoon.Items
             // Por redondeo: el último válido.
             for (int i = possibleItems.Length - 1; i >= 0; i--)
             {
-                if (possibleItems[i] != null && !inventory.Contains(possibleItems[i]) &&
-                    possibleItems[i].BoxWeight(position, behind) > 0f)
+                if (CanGive(possibleItems[i], inventory) && possibleItems[i].BoxWeight(position, behind) > 0f)
                     return possibleItems[i];
             }
 
             return null;
         }
 
+        static bool CanGive(ItemData item, PlayerInventory inventory) =>
+            item != null && !inventory.Contains(item) && IsEnabledInThisMode(item);
+
+        /// <summary>
+        /// Objetos desactivados según el modo. Multijugador local (una pantalla compartida): sin tomate, porque su
+        /// mancha tapa la pantalla de TODOS, no solo la de quien la recibe.
+        /// </summary>
+        public static bool IsEnabledInThisMode(ItemData item)
+        {
+            if (item == null) return false;
+            if (Racoon.Network.GameSession.Mode == Racoon.Network.GameSession.GameMode.LocalShared &&
+                item.Effect is TomatoEffect)
+                return false;
+            return true;
+        }
+
         // 0 = va primero (o empatado en cabeza / juega solo), 1 = va último. Cuenta los puntos que tendría si vendiera.
         static float PositionFromLeader(PlayerController player)
         {
-            PlayerLoot[] loots = FindObjectsByType<PlayerLoot>(FindObjectsSortMode.None);
-
-            if (loots.Length <= 1 || !player.TryGetComponent(out PlayerLoot mine))
+            if (!player.TryGetComponent(out PlayerLoot mine))
                 return 0f;
 
-            int ahead = 0;
+            int others = 0, ahead = 0;
 
-            foreach (PlayerLoot loot in loots)
+            foreach (PlayerController other in PlayerController.All)
             {
-                if (loot != mine && loot.PotentialPoints > mine.PotentialPoints)
+                if (other == null || other == player || !other.TryGetComponent(out PlayerLoot loot)) continue;
+                others++;
+                if (loot.PotentialPoints > mine.PotentialPoints)
                     ahead++;
             }
 
-            return ahead / (float)(loots.Length - 1);
+            return others > 0 ? ahead / (float)others : 0f;
         }
 
         // Cuánto va por detrás del líder: 0 = va primero (o empatado, o nadie tiene puntos), 1 = no tiene puntos y el
@@ -391,8 +419,9 @@ namespace Racoon.Items
                 return 0f;
 
             int leader = 0;
-            foreach (PlayerLoot loot in FindObjectsByType<PlayerLoot>(FindObjectsSortMode.None))
-                leader = Mathf.Max(leader, loot.PotentialPoints);
+            foreach (PlayerController other in PlayerController.All)
+                if (other != null && other.TryGetComponent(out PlayerLoot loot))
+                    leader = Mathf.Max(leader, loot.PotentialPoints);
 
             return leader > 0 ? Mathf.Clamp01(1f - mine.PotentialPoints / (float)leader) : 0f;
         }
@@ -400,10 +429,18 @@ namespace Racoon.Items
         // Todos los clientes: quién la ha cogido (para que la caja vuele hacia él) + VFX y sonido.
         // El aviso de "has cogido un objeto" ya lo da la ruleta del HUD.
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
-        void PickedUpRpc(ulong pickerObjectId)
+        void PickedUpRpc(ulong pickerObjectId, bool comeback)
         {
             if (NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(pickerObjectId, out NetworkObject picker))
+            {
                 popTarget = picker.transform;
+                if (comeback)
+                    WorldPopupText.Spawn(picker.transform.position + Vector3.up * 2.6f,
+                        Racoon.UI.Localization.Loc.T("hud.comeback"), comebackColor, 1.1f, 1.4f, 0.8f, picker.transform);
+                // El que la coge lo nota en el mando, a la vez que el sonido.
+                if (picker.TryGetComponent(out PlayerController pickerPlayer))
+                    Racoon.Feedback.Vibration.Haptics.Play(pickerPlayer, Racoon.Feedback.Vibration.HapticPresets.BoxPickup);
+            }
 
             Vector3 position = animatedVisual.position;
             SpawnVfx(pickupVfxPrefab, position);
@@ -422,7 +459,8 @@ namespace Racoon.Items
             // Sin texto flotante: basta con la sacudida de la caja, el sonido y la vibración.
             if (NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(playerObjectId, out NetworkObject playerObject) &&
                 playerObject.IsOwner)
-                PlayerRumble.Rumble(playerObject.GetComponent<PlayerController>(), 0.2f, 0.1f, 0.12f);
+                Racoon.Feedback.Vibration.Haptics.Play(playerObject.GetComponent<PlayerController>(),
+                    Racoon.Feedback.Vibration.HapticPresets.BoxFull);
         }
 
         void OnAvailabilityChanged(bool previousValue, bool newValue)
@@ -626,21 +664,8 @@ namespace Racoon.Items
                 shadow.Transform.localScale = Vector3.one * size;
             }
 
-            // Anillo: solo mientras espera a reaparecer.
-            bool waiting = shown == false && respawnTime > 0f && popRoutine == null;
             // Sin anillo de reaparición (decisión de diseño): la caja simplemente vuelve a salir.
             respawnRing.Visible = false;
-            waiting = false;
-
-            if (waiting)
-            {
-                float remaining = (float)(respawnAt.Value - SharedTime);
-                float progress = 1f - Mathf.Clamp01(remaining / respawnTime);
-                respawnRing.Window(progress, 0f);
-                // Late cada vez más rápido al acercarse el momento.
-                float beat = 1f + 0.06f * Mathf.Sin(Time.time * Mathf.Lerp(4f, 18f, progress));
-                respawnRing.Transform.localScale = Vector3.one * respawnRingRadius * beat;
-            }
         }
     }
 }

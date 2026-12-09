@@ -73,7 +73,7 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
     [SerializeField, Min(0f)] float normalCooldown = 0f;
 
     [Tooltip("Tiempo de espera entre recolecciones de un mismo jugador cuando el evento x2 está activo (segundos).")]
-    [SerializeField, Min(0f)] float doublePointsCooldown = 2f;
+    [SerializeField, Min(0f)] float doublePointsCooldown = 0.3f;
 
     // ---------------- Valores efectivos (preset o sueltos) ----------------
 
@@ -253,7 +253,15 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
 
         PlayerLoot playerLoot = player.GetComponent<PlayerLoot>();
 
-        // Exclusiva: pasa a ser suya mientras siga interactuando.
+        // Calcular puntos según si el evento x2 está activo
+        bool doubled = isDoublePoints;
+        int finalPoints = doubled ? PointsPerItem * 2 : PointsPerItem;
+
+        if (!playerLoot.ServerAddLoot(finalPoints, WeightPerItem, dropVariant))
+            return;
+
+        // Exclusiva: pasa a ser suya mientras siga interactuando. Solo si ha cogido algo: con la bolsa llena antes se
+        // quedaba la nevera «reservada» sin poder usarla nadie.
         if (exclusiveUse)
         {
             lastUseTime = Time.time;
@@ -261,16 +269,8 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
             {
                 userPlayer = player;
                 userClient = (int)player.PlayerKey;
-                PublishState();
             }
         }
-
-        // Calcular puntos según si el evento x2 está activo
-        bool doubled = isDoublePoints;
-        int finalPoints = doubled ? PointsPerItem * 2 : PointsPerItem;
-
-        if (!playerLoot.ServerAddLoot(finalPoints, WeightPerItem, dropVariant))
-            return;
 
         // Sonido de saquear, en todos los clientes.
         playerLoot.ServerNotifyLootGrabbed(doubled, transform.position, finalPoints);

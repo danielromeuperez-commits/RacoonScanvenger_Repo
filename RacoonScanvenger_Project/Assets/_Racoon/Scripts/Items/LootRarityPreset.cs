@@ -38,7 +38,7 @@ public class LootRarityPreset : ScriptableObject
     [Min(1)] public int maxDoublePointsCollections = 8;
 
     [Tooltip("Espera entre recolecciones de un mismo jugador mientras la oferta está activa (segundos).")]
-    [Min(0f)] public float doublePointsCooldown = 1.5f;
+    [Min(0f)] public float doublePointsCooldown = 0.3f;
 
     void OnValidate()
     {

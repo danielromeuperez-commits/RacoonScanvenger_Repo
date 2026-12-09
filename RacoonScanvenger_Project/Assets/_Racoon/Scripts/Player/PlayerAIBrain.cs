@@ -921,7 +921,7 @@ namespace Racoon.Player
             if (playersFrame == Time.frameCount) return players;
             playersFrame = Time.frameCount;
             players.Clear();
-            players.AddRange(FindObjectsByType<PlayerController>(FindObjectsSortMode.None));
+            players.AddRange(PlayerController.All);
             return players;
         }
 

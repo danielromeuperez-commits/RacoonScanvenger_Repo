@@ -267,13 +267,13 @@ namespace Racoon.Gameplay
             if (!IsLocal(standing))
             {
                 if (!IsLocalHuman(standing)) return;
-                if (standing.OnFire && sharedOnFire.Add(standing)) AudioManager.Instance.PlaySFX(17);
+                if (standing.OnFire && sharedOnFire.Add(standing)) AudioManager.Instance.PlaySFX(SfxId.FireStreak);
                 else if (!standing.OnFire) sharedOnFire.Remove(standing);
                 return;
             }
             if (standing.OnFire && !localOnFire)
             {
-                AudioManager.Instance.PlaySFX(17);
+                AudioManager.Instance.PlaySFX(SfxId.FireStreak);
                 Play(ignite, 1f, PlayerColor(standing.Controller));
                 fireStart = Time.unscaledTime;
             }
@@ -288,7 +288,7 @@ namespace Racoon.Gameplay
         void OnScored(MatchStandings.Standing standing, int points)
         {
             if (!IsLocalHuman(standing) || points <= 0) return;
-            AudioManager.Instance.PlaySFX(20);
+            AudioManager.Instance.PlaySFX(SfxId.Sell);
             if (!IsLocal(standing)) return;
             float big = standings.FirePoints > 0 ? (float)points / standings.FirePoints : 1f;
             Play(sell, Mathf.Clamp(0.6f + big * 0.6f, 0.6f, 1.6f));
@@ -301,7 +301,7 @@ namespace Racoon.Gameplay
 
         void OnLeaderChanged()
         {
-            AudioManager.Instance.PlaySFX(25);
+            AudioManager.Instance.PlaySFX(SfxId.RacLaugh);
             MatchStandings.Standing leader = standings.Leader;
             if (leader == null) return;
             Play(leaderChanged, IsLocal(leader) ? 1f : 0.6f, PlayerColor(leader.Controller));

@@ -16,7 +16,9 @@ namespace Racoon.Feedback.Vibration
         public TriggerEffect left, right;
         public bool hasLight;
         public Color32 light;
-        public byte playerLeds;     // DualSense: LEDs de jugador (bits 0-4), 0 = no tocar
+        public byte playerLeds;     // DualSense: LEDs de jugador (bits 0-4)
+        public bool hasPlayerLeds;  // false = no tocar los LEDs de jugador
+        public byte micLed;         // DualSense: LED del micro (0 apagado, 1 encendido, 2 parpadeo)
     }
 
     /// <summary>
@@ -39,6 +41,11 @@ namespace Racoon.Feedback.Vibration
         public virtual float KeepAlive => 0f;
         /// <summary>Tiempo mínimo entre envíos (no saturar el HID).</summary>
         public virtual float MinInterval => 0.008f;
+        /// <summary>
+        /// Lo que tarda (aprox.) en notarse en la mano desde que se manda: transporte (USB/Bluetooth) + respuesta del
+        /// motor. Se usa para cuadrar la vibración con el sonido (ver Haptics.AudioLatency).
+        /// </summary>
+        public virtual float Latency => 0.012f;
 
         /// <summary>Por debajo de esto el motor no se mueve: se remapea para que los toques suaves se noten.</summary>
         protected virtual float LowFloor => 0.04f;
@@ -166,6 +173,8 @@ namespace Racoon.Feedback.Vibration
         protected override float LowFloor => 0.07f;
         protected override float HighFloor => 0.05f;
         public override float MinInterval => 0.012f;
+        // Masa excéntrica: tarda en coger vueltas.
+        public override float Latency => 0.025f;
 
         public override bool Send(in HapticFrame f)
         {
@@ -206,6 +215,8 @@ namespace Racoon.Feedback.Vibration
         public override string Name => bluetooth ? "DualSense (Bluetooth)" : "DualSense (USB)";
         public override bool SupportsTriggers => true;
         public override bool SupportsLight => true;
+        // Actuadores de voz: casi instantáneos. Lo que pesa es el transporte.
+        public override float Latency => bluetooth ? 0.010f : 0.003f;
         // Los actuadores del DualSense responden incluso con valores muy bajos.
         protected override float LowFloor => 0.02f;
         protected override float HighFloor => 0.02f;
@@ -230,13 +241,14 @@ namespace Racoon.Feedback.Vibration
             // valid_flag0: 0x01 vibración compatible + 0x02 selección de hápticos (rumble emulado en los actuadores),
             // 0x04 gatillo derecho, 0x08 gatillo izquierdo.
             r[c + 0] = 0x01 | 0x02 | 0x04 | 0x08;
-            // valid_flag1: 0x04 barra de luz, 0x10 LEDs de jugador.
-            byte flags1 = 0;
+            // valid_flag1: 0x01 LED del micro, 0x04 barra de luz, 0x10 LEDs de jugador.
+            byte flags1 = 0x01;
             if (f.hasLight) flags1 |= 0x04;
-            if (f.playerLeds != 0) flags1 |= 0x10;
+            if (f.hasPlayerLeds) flags1 |= 0x10;
             r[c + 1] = flags1;
             r[c + 2] = ToByte(f.high, HighFloor); // actuador derecho
             r[c + 3] = ToByte(f.low, LowFloor);   // actuador izquierdo
+            r[c + 8] = f.micLed;                  // LED del botón de micro
 
             (f.right.IsOff ? TriggerEffect.Off : f.right).CopyTo(r.Slice(c + 10, TriggerEffect.Size));
             (f.left.IsOff ? TriggerEffect.Off : f.left).CopyTo(r.Slice(c + 21, TriggerEffect.Size));
@@ -304,6 +316,7 @@ namespace Racoon.Feedback.Vibration
 
         public override string Name => bluetooth ? "DualShock 4 (Bluetooth)" : "DualShock 4 (USB)";
         public override bool SupportsLight => true;
+        public override float Latency => bluetooth ? 0.022f : 0.016f;
         protected override float LowFloor => 0.06f;
         protected override float HighFloor => 0.04f;
 
@@ -375,6 +388,7 @@ namespace Racoon.Feedback.Vibration
         // El HD Rumble se apaga solo si no recibe datos: se refresca.
         public override float KeepAlive => 0.05f;
         public override float MinInterval => 0.015f;
+        public override float Latency => 0.018f;
 
         public override bool Send(in HapticFrame f)
         {

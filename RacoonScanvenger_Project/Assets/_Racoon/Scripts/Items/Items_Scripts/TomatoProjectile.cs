@@ -111,7 +111,8 @@ namespace Racoon.Items
                     Vector3 push = Vector3.ProjectOnPlane(direction, Vector3.up).normalized * knockSpeed;
                     victim.ServerApplyItemKnock(push, knockStun);
                 }
-                SplatRpc(point, normal, victim != null ? victim.NetworkObjectId : ulong.MaxValue, true);
+                SplatRpc(point, normal, victim != null ? victim.NetworkObjectId : ulong.MaxValue, true,
+                    thrower != null ? thrower.NetworkObjectId : ulong.MaxValue);
                 Invoke(nameof(DespawnNow), DespawnDelay);
                 return;
             }
@@ -124,7 +125,7 @@ namespace Racoon.Items
             {
                 // Se cae sin chocar con nada: desaparece con un «plof» en el aire.
                 consumed = true;
-                SplatRpc(transform.position, -direction, ulong.MaxValue, false);
+                SplatRpc(transform.position, -direction, ulong.MaxValue, false, ulong.MaxValue);
                 Invoke(nameof(DespawnNow), DespawnDelay);
             }
         }
@@ -167,7 +168,7 @@ namespace Racoon.Items
         // ---------------- Efectos (todos los clientes) ----------------
 
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
-        void SplatRpc(Vector3 point, Vector3 normal, ulong victimId, bool stick)
+        void SplatRpc(Vector3 point, Vector3 normal, ulong victimId, bool stick, ulong throwerId)
         {
             hiddenVisual = true;
             if (visualRenderer != null)
@@ -194,7 +195,11 @@ namespace Racoon.Items
                 // Solo la pantalla del que ha recibido el tomatazo (con la pantalla compartida, ninguna: tapar la
                 // pantalla de todos por el tomatazo de uno no vale). La vibración, a su mando.
                 if (victim.OwnsScreenEffects) TomatoSplatOverlay.Show(splatOverlayPrefab);
-                if (victim.IsLocalHuman) PlayerRumble.Rumble(victim, 0.35f, 0.5f, 0.2f);
+                Racoon.Feedback.Vibration.Haptics.Play(victim, Racoon.Feedback.Vibration.HapticPresets.TomatoSplat);
+                // Quien lo ha lanzado nota que ha acertado (en su mando, a la vez que el «plof»).
+                if (throwerId != ulong.MaxValue && NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(throwerId, out NetworkObject throwerObject) &&
+                    throwerObject.TryGetComponent(out PlayerController throwerPlayer))
+                    Racoon.Feedback.Vibration.Haptics.Play(throwerPlayer, Racoon.Feedback.Vibration.HapticPresets.TomatoConfirm);
                 return;
             }
 

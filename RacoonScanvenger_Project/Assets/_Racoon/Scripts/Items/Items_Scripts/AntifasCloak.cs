@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Racoon.Feedback;
+using Racoon.Feedback.Vibration;
 using Racoon.Player;
 using Racoon.VFX;
 using Unity.Netcode;
@@ -27,6 +28,8 @@ namespace Racoon.Items
         [SerializeField, Min(0.5f)] float stealRange = 2.5f;
         [Tooltip("Parte de los puntos totales (ya vendidos) del rival que se roba (0,3 = 30 %). La bolsa sin entregar no se toca.")]
         [SerializeField, Range(0f, 1f)] float stealFraction = 0.3f;
+        [Tooltip("Tope de puntos que se pueden robar de una vez (0 = sin tope).")]
+        [SerializeField, Min(0)] int maxStolenPoints = 50;
         [Tooltip("Si recibe un golpe mientras es invisible, reaparece.")]
         [SerializeField] bool revealWhenHit = true;
 
@@ -38,6 +41,9 @@ namespace Racoon.Items
         [SerializeField] Color stealFlashColor = new(0.7f, 0.45f, 1f);
         [Tooltip("Parpadeos por segundo con los que se ve a sí mismo quien es invisible.")]
         [SerializeField, Min(0.1f)] float selfBlinkRate = 3f;
+        [Tooltip("Multijugador en una pantalla (todos ven la misma): en vez de desaparecer se ve semitransparente para " +
+                 "todos, con esta opacidad.")]
+        [SerializeField, Range(0.05f, 1f)] float sharedScreenOpacity = 0.3f;
 
         [Header("Sonido (pendiente: arrastra los clips cuando los haya)")]
         [Tooltip("SFX al volverse INVISIBLE: «fuuush» de humo. Sale del jugador.")]
@@ -66,9 +72,15 @@ namespace Racoon.Items
         ulong registeredId = ulong.MaxValue;
         PlayerController holder;
         readonly HashSet<Renderer> hidden = new();
+        Renderer[] holderRenderers;
+        // Pantalla compartida: materiales originales de cada renderer mientras lleva los «fantasma».
+        readonly Dictionary<Renderer, Material[]> originalMaterials = new();
+        readonly List<Material> ghostMaterials = new();
         bool ended;
         bool overrideInstalled;
         FlatPiece ring;
+        bool wasReady;
+        float nextReadyPulse;
 
         // Servidor
         UnityAction<PlayerController> hitListener;
@@ -95,7 +107,7 @@ namespace Racoon.Items
         {
             if (!IsServer) return;
             holderId.Value = user.NetworkObjectId;
-            endsAt.Value = NetworkManager.ServerTime.Time + duration;
+            endsAt.Value = Racoon.GameClock.Now + duration;
             SyncHolder();
 
             if (revealWhenHit)
@@ -137,7 +149,7 @@ namespace Racoon.Items
             if (IsServer && !ended)
             {
                 if (holder == null) ServerEnd(false);
-                else if (NetworkManager.ServerTime.Time >= endsAt.Value) ServerEnd(false);
+                else if (Racoon.GameClock.Now >= endsAt.Value) ServerEnd(false);
             }
         }
 
@@ -153,12 +165,22 @@ namespace Racoon.Items
 
             // Los demás no lo ven; él se ve parpadeando (para saber que sigue invisible).
             // La IA también es del host, pero nadie la mira «desde dentro»: invisible de verdad.
+            // Pantalla compartida: todos miran la misma pantalla, así que se ve semitransparente para todos (ocultarlo
+            // del todo también lo escondía de quien lo usa).
             bool self = holder.IsLocalHuman;
-            bool off = !self || Mathf.Repeat(Time.time * selfBlinkRate, 1f) < 0.4f;
-            foreach (Renderer r in holder.GetComponentsInChildren<Renderer>(true))
+            bool shared = Racoon.Network.GameSession.SharedScreen;
+            bool off = !shared && (!self || Mathf.Repeat(Time.time * selfBlinkRate, 1f) < 0.4f);
+            // Los renderers se buscan una vez (y otra si cambia el objeto de la mano).
+            if (holderRenderers == null || Time.frameCount % 30 == 0)
+                holderRenderers = holder.GetComponentsInChildren<Renderer>(true);
+            foreach (Renderer r in holderRenderers)
             {
                 if (r == null) continue;
-                r.forceRenderingOff = off;
+                if (shared)
+                {
+                    if (!ApplyGhost(r)) r.forceRenderingOff = Mathf.Repeat(Time.time * selfBlinkRate * 2f, 1f) < 0.5f;
+                }
+                else r.forceRenderingOff = off;
                 hidden.Add(r);
             }
 
@@ -167,7 +189,14 @@ namespace Racoon.Items
                 ring.Visible = self;
                 if (self)
                 {
-                    bool ready = FindVictim() != null;
+                    bool ready = FindVictim(true) != null;
+                    // Rival a tiro: el mando late con el anillo verde (y un toque más fuerte al entrar en rango).
+                    if (ready && (!wasReady || Time.unscaledTime >= nextReadyPulse))
+                    {
+                        nextReadyPulse = Time.unscaledTime + 0.45f;
+                        Haptics.Play(holder, HapticPresets.StealReady, wasReady ? 0.8f : 1.2f);
+                    }
+                    wasReady = ready;
                     Color color = ready ? ringReadyColor : ringColor;
                     float beat = ready ? 1f + 0.05f * Mathf.Sin(Time.time * 14f) : 1f;
                     ring.Transform.SetPositionAndRotation(holder.transform.position + Vector3.up * 0.03f, Quaternion.identity);
@@ -177,15 +206,17 @@ namespace Racoon.Items
             }
         }
 
-        // El rival más cercano dentro del radio de robo (en horizontal).
-        PlayerController FindVictim()
+        // El rival más cercano dentro del radio de robo (en horizontal). Solo cuentan los que se pueden alcanzar (no
+        // escondidos en un conducto ni invisibles) y, si se pide, los que tienen puntos que robar.
+        PlayerController FindVictim(bool needsPoints)
         {
             if (holder == null) return null;
             PlayerController best = null;
             float bestSqr = stealRange * stealRange;
-            foreach (PlayerController other in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+            foreach (PlayerController other in PlayerController.All)
             {
-                if (other == holder || !other.IsSpawned) continue;
+                if (other == null || other == holder || !other.IsTargetable) continue;
+                if (needsPoints && (!other.TryGetComponent(out PlayerLoot loot) || loot.BankedPoints <= 0)) continue;
                 float sqr = Vector3.ProjectOnPlane(other.transform.position - holder.transform.position, Vector3.up).sqrMagnitude;
                 if (sqr > bestSqr) continue;
                 bestSqr = sqr;
@@ -207,7 +238,7 @@ namespace Racoon.Items
         {
             if (ended || holder == null) return;
 
-            PlayerController victim = FindVictim();
+            PlayerController victim = FindVictim(true);
             if (victim == null)
             {
                 StealMissedRpc();
@@ -216,7 +247,14 @@ namespace Racoon.Items
 
             int points = 0;
             if (victim.TryGetComponent(out PlayerLoot victimLoot) && holder.TryGetComponent(out PlayerLoot thiefLoot))
-                points = victimLoot.ServerStealBankedPoints(thiefLoot, stealFraction);
+                points = victimLoot.ServerStealBankedPoints(thiefLoot, stealFraction, maxStolenPoints);
+
+            // Sin nada robado (no debería pasar: ya se filtra) cuenta como fallo y sigue invisible.
+            if (points <= 0)
+            {
+                StealMissedRpc();
+                return;
+            }
 
             StolenRpc(victim.NetworkObjectId, points);
             ServerEnd(true);
@@ -243,6 +281,7 @@ namespace Racoon.Items
             foreach (Renderer r in hidden)
                 if (r != null) r.forceRenderingOff = false;
             hidden.Clear();
+            RestoreGhosts();
 
             if (holder != null)
             {
@@ -260,6 +299,64 @@ namespace Racoon.Items
             if (ring != null) ring.Visible = false;
         }
 
+        // ---------------- Semitransparencia (pantalla compartida) ----------------
+
+        static Shader ghostShader;
+        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        static readonly int BaseMapId = Shader.PropertyToID("_BaseMap");
+
+        // Cambia los materiales del renderer por copias transparentes (URP Unlit) con su textura y color. Devuelve false
+        // si no se puede (sin el shader en la build): entonces parpadea.
+        bool ApplyGhost(Renderer r)
+        {
+            if (originalMaterials.ContainsKey(r)) return true;
+            if (ghostShader == null) ghostShader = Shader.Find("Universal Render Pipeline/Unlit");
+            if (ghostShader == null) return false;
+
+            Material[] originals = r.sharedMaterials;
+            var ghosts = new Material[originals.Length];
+            for (int i = 0; i < originals.Length; i++)
+            {
+                Material source = originals[i];
+                var ghost = new Material(ghostShader) { name = "AntifasGhost" };
+                Color color = Color.white;
+                Texture texture = null;
+                if (source != null)
+                {
+                    if (source.HasProperty(BaseColorId)) color = source.GetColor(BaseColorId);
+                    else if (source.HasProperty("_Color")) color = source.GetColor("_Color");
+                    if (source.HasProperty(BaseMapId)) texture = source.GetTexture(BaseMapId);
+                    else if (source.HasProperty("_MainTex")) texture = source.GetTexture("_MainTex");
+                }
+                color.a = sharedScreenOpacity;
+                ghost.SetColor(BaseColorId, color);
+                if (texture != null) ghost.SetTexture(BaseMapId, texture);
+                ghost.SetFloat("_Surface", 1f);
+                ghost.SetFloat("_Blend", 0f);
+                ghost.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                ghost.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                ghost.SetFloat("_ZWrite", 0f);
+                ghost.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                ghost.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+                ghosts[i] = ghost;
+                ghostMaterials.Add(ghost);
+            }
+            originalMaterials[r] = originals;
+            r.sharedMaterials = ghosts;
+            r.forceRenderingOff = false;
+            return true;
+        }
+
+        void RestoreGhosts()
+        {
+            foreach (var pair in originalMaterials)
+                if (pair.Key != null) pair.Key.sharedMaterials = pair.Value;
+            originalMaterials.Clear();
+            foreach (Material m in ghostMaterials)
+                if (m != null) Destroy(m);
+            ghostMaterials.Clear();
+        }
+
         // ---------------- Efectos (todos los clientes) ----------------
 
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
@@ -268,13 +365,13 @@ namespace Racoon.Items
             SyncHolder();
             if (holder == null) return;
             cloakSfx.Play(holder.transform.position);
-            if (holder.IsOwner) PlayerRumble.Rumble(holder, 0.2f, 0.2f, 0.12f);
+            Haptics.Play(holder, HapticPresets.CloakFade);
         }
 
         [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
         void StealMissedRpc()
         {
-            if (holder != null) PlayerRumble.Rumble(holder, 0.15f, 0.05f, 0.1f);
+            if (holder != null) Haptics.Play(holder, HapticPresets.StealMiss);
         }
 
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
@@ -289,9 +386,13 @@ namespace Racoon.Items
             Vector3 at = victim != null ? victim.transform.position + Vector3.up * 1.2f : transform.position;
             stealSfx.Play(at);
             if (flatMaterial != null) ItemFlashFx.Spawn(at, flatMaterial, stealFlashColor);
-            if (victim != null && victim.IsOwner) PlayerRumble.Rumble(victim, 0.5f, 0.3f, 0.25f);
-            if (IsOwner && holder != null) PlayerRumble.Rumble(holder, 0.3f, 0.5f, 0.2f);
-            Debug.Log($"Antifas: robados {points} puntos a {(victim != null ? victim.name : "?")}");
+            if (victim != null)
+            {
+                PlayerHaptics.SuppressLootSpill(victim, 0.5f);
+                Haptics.Play(victim, HapticPresets.StolenFrom);
+            }
+            if (holder != null) Haptics.Play(holder, HapticPresets.StealSuccess);
+            Racoon.GameLog.Log($"Antifas: robados {points} puntos a {(victim != null ? victim.name : "?")}");
         }
 
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
@@ -301,6 +402,7 @@ namespace Racoon.Items
             ended = true;
             Cleanup();
             revealSfx.Play(at);
+            if (holder != null) Haptics.Play(holder, HapticPresets.Uncloak);
         }
     }
 }
