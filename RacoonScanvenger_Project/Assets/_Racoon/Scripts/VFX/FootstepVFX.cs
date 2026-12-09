@@ -177,6 +177,15 @@ namespace Racoon.VFX
         MaterialPropertyBlock smokeBlock;
         MaterialPropertyBlock wispBlock;
 
+        // Bolsa pesada: más polvo y más grande en cada paso (0 = bolsa vacía, 1 = peso máximo).
+        [Header("Peso de la bolsa")]
+        [Tooltip("Polvo extra por paso con la bolsa al peso máximo (1 = el doble).")]
+        [SerializeField, Min(0f)] float heavyBagDustExtra = 1f;
+        [Tooltip("Tamaño extra del polvo con la bolsa al peso máximo (0,5 = un 50 % más grande).")]
+        [SerializeField, Min(0f)] float heavyBagDustSize = 0.5f;
+        Racoon.Player.PlayerLoot loot;
+        float BagWeight => loot != null ? loot.WeightNormalized : 0f;
+
         // Huellas
         Transform pawContainer;
         Transform[] paws;
@@ -190,6 +199,7 @@ namespace Racoon.VFX
             // Raíz del personaje (su Rigidbody); sin él, la raíz de la jerarquía.
             Rigidbody body = GetComponentInParent<Rigidbody>();
             root = body != null ? body.transform : transform.root;
+            loot = GetComponentInParent<Racoon.Player.PlayerLoot>();
             lastPosition = transform.position;
             if (dustParticles == null && dustMaterial != null)
                 dustParticles = ToonSmoke.CreateSystem("DustParticles", transform, dustMaterial,
@@ -292,7 +302,9 @@ namespace Racoon.VFX
             if (!FindGround(foot, out Vector3 point, out Vector3 normal)) return;
 
             float t = Intensity;
-            EmitDust(point, forward, Mathf.RoundToInt(Mathf.Lerp(dustCount.x, dustCount.y, t)), t, 1f);
+            float weight = BagWeight;
+            int count = Mathf.RoundToInt(Mathf.Lerp(dustCount.x, dustCount.y, t) * (1f + heavyBagDustExtra * weight));
+            EmitDust(point, forward, count, Mathf.Max(t, weight * 0.6f), 1f + heavyBagDustSize * weight);
             if (paws != null) PlacePaw(point, normal, forward, right);
             Stepped?.Invoke(right, t);
         }

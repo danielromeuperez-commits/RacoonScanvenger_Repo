@@ -93,7 +93,7 @@ public class EventManager : NetworkBehaviour
         // 2. Si superamos el tiempo límite de búsqueda, dejamos de intentar
         if (timeElapsed >= maxTimeLimit)
         {
-            Debug.Log($"EventManager: fin del tiempo de eventos ({eventsTriggered}/{eventsPerMatch} lanzados).");
+            Racoon.GameLog.Log($"EventManager: fin del tiempo de eventos ({eventsTriggered}/{eventsPerMatch} lanzados).");
             searchingStopped = true;
             return;
         }
@@ -110,7 +110,7 @@ public class EventManager : NetworkBehaviour
     {
         if (Random.value > eventProbability)
         {
-            Debug.Log("NO SALE EVENTO (Probabilidad fallida)");
+            Racoon.GameLog.Log("NO SALE EVENTO (Probabilidad fallida)");
             return false;
         }
 
@@ -125,7 +125,7 @@ public class EventManager : NetworkBehaviour
 
         if (sequence == EventSequence.NoRepetirNunca && usedEvents.Count >= allEvents.Count)
         {
-            Debug.Log("EventManager: ya han salido todos los eventos (no se repiten).");
+            Racoon.GameLog.Log("EventManager: ya han salido todos los eventos (no se repiten).");
             searchingStopped = true;
             return false;
         }
@@ -136,7 +136,7 @@ public class EventManager : NetworkBehaviour
 
         if (candidates.Count == 0)
         {
-            Debug.Log("EventManager: ahora mismo no hay ningún evento disponible (todos en marcha o la lista está vacía).");
+            Racoon.GameLog.Log("EventManager: ahora mismo no hay ningún evento disponible (todos en marcha o la lista está vacía).");
             if (allEvents.Count == 0) searchingStopped = true;
             return false;
         }
@@ -147,11 +147,11 @@ public class EventManager : NetworkBehaviour
         lastEvent = chosen;
         usedEvents.Add(chosen);
         eventsTriggered++;
-        Debug.Log($"Evento activado con éxito: {(chosen as MonoBehaviour)?.name} ({eventsTriggered}/{eventsPerMatch}).");
+        Racoon.GameLog.Log($"Evento activado con éxito: {(chosen as MonoBehaviour)?.name} ({eventsTriggered}/{eventsPerMatch}).");
 
         if (eventsTriggered >= eventsPerMatch)
         {
-            Debug.Log("EventManager: alcanzado el máximo de eventos por partida.");
+            Racoon.GameLog.Log("EventManager: alcanzado el máximo de eventos por partida.");
             searchingStopped = true;
         }
         return true;

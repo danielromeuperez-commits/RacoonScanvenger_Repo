@@ -230,6 +230,7 @@ public class ConnectionMenu : MonoBehaviour
 
     void Update()
     {
+        UpdateSimultaneousInput();
         Refresh();
         HandleInputMode();
         HandleBackInput();
@@ -237,6 +238,14 @@ public class ConnectionMenu : MonoBehaviour
 
     void LateUpdate()
     {
+        // Selección simultánea: cada persona maneja lo suyo con su dispositivo; la navegación de UI (que respondería a
+        // cualquier mando) no selecciona nada, para que el «Submit» de un mando no pulse el LISTO del otro.
+        if (!gameplayStarted && SimultaneousPick && EventSystem.current != null && EventSystem.current.currentSelectedGameObject != null)
+        {
+            EventSystem.current.SetSelectedGameObject(null);
+            return;
+        }
+
         if (!navigationMode &&
             EventSystem.current != null &&
             EventSystem.current.currentSelectedGameObject != null)
@@ -358,6 +367,10 @@ public class ConnectionMenu : MonoBehaviour
 
     void HandleInputMode()
     {
+        // Jugando, el menú solo está oculto (canvas apagado, botones vivos): cambiar aquí a navegación seleccionaba su
+        // primer botón y el A de Interactuar lo pulsaba (sonido de botón), y el ratón volvía a enseñar el cursor.
+        if (gameplayStarted) return;
+
         if (MouseUsedThisFrame())
         {
             SetMouseMode();
@@ -448,6 +461,7 @@ public class ConnectionMenu : MonoBehaviour
 
         if (EventSystem.current == null) return;
         if (EventSystem.current.currentSelectedGameObject != null) return;
+        if (SimultaneousPick) return;
 
         GameObject currentPanel = shownPanel != null ? shownPanel : modeSelectionPanel;
         SelectFirstButton(currentPanel);
@@ -464,6 +478,15 @@ public class ConnectionMenu : MonoBehaviour
 
         if (!keyboardBack && !controllerBack) return;
         if (gameplayStarted) return;
+        if (simBackFrame == Time.frameCount) return;
+
+        // Selección simultánea: el «atrás» de cada dispositivo lo lleva UpdateSimultaneousInput (deja de estar listo o
+        // vuelve). Solo el Escape de un teclado que no juega vuelve directamente.
+        if (SimultaneousPick)
+        {
+            if (keyboardBack && !joinedDevices.Contains(Keyboard.current) && !localStarting) LocalBack();
+            return;
+        }
 
         if (localStep != LocalStep.None)
         {
@@ -501,17 +524,14 @@ public class ConnectionMenu : MonoBehaviour
             return;
         }
 
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         OpenPage(Page.Mode);
     }
 
     /// <summary>BTN_Local: multijugador local en una pantalla (sustituye a la antigua partida por LAN).</summary>
     public void OpenLocal()
     {
-        // Bloqueado hasta nuevo aviso: el botón no hace nada.
-        if (GameSession.LocalModesLocked) return;
-
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         GameSession.SetMode(GameSession.GameMode.LocalShared);
         EnterLocalSetup();
         OpenPage(Page.Local);
@@ -519,7 +539,7 @@ public class ConnectionMenu : MonoBehaviour
 
     public void OpenOnline()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         GameSession.SetMode(GameSession.GameMode.Online);
         OpenPage(Page.Online);
     }
@@ -557,7 +577,7 @@ public class ConnectionMenu : MonoBehaviour
 
     void LocalBack()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
 
         if (localStep == LocalStep.Characters)
         {
@@ -611,14 +631,14 @@ public class ConnectionMenu : MonoBehaviour
         if (device is not Gamepad && device is not Keyboard) return;
         if (joinedDevices.Contains(device) || joinedDevices.Count >= SetupSlots) return;
         joinedDevices.Add(device);
-        if (joinedDevices.Count > 1 && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (joinedDevices.Count > 1 && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
     }
 
     /// <summary>BTN_HostLocal: cambia el número de jugadores (2 → 3 → 4 → 2).</summary>
     public void CyclePlayerCount()
     {
         if (localStep != LocalStep.Setup) return;
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         if (IsTraining)
         {
             // Entrenamiento: 1 → 2 → 1.
@@ -627,7 +647,7 @@ public class ConnectionMenu : MonoBehaviour
         else
         {
             int next = GameSession.PlayerCount + 1;
-            GameSession.PlayerCount = next > GameSession.MaxLocalPlayers ? GameSession.MinPlayers : next;
+            GameSession.PlayerCount = next > GameSession.MaxPlayersForMode ? GameSession.MinPlayers : next;
         }
         while (joinedDevices.Count > SetupSlots) joinedDevices.RemoveAt(joinedDevices.Count - 1);
         Refresh();
@@ -639,11 +659,12 @@ public class ConnectionMenu : MonoBehaviour
     public void ConfirmLocalSetup()
     {
         if (localStep != LocalStep.Setup || !LocalSetupReady) return;
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         StopJoinListener();
         localStep = LocalStep.Characters;
         localPicks.Clear();
         localBrowse = FirstUnlocked(0, 1);
+        BeginSimultaneousPick();
         Refresh();
     }
 
@@ -676,7 +697,16 @@ public class ConnectionMenu : MonoBehaviour
 
     void LocalReady()
     {
-        if (localStarting || IsLocked(localBrowse)) return;
+        if (localStarting) return;
+        // Ya han elegido todos: solo se reintenta empezar. Antes cada pulsación añadía otra elección aunque no
+        // quedara nadie por elegir (si la red aún no estaba libre se acumulaban: «25/2», «P25») y al empezar se leía
+        // el dispositivo de un jugador que no existía (ArgumentOutOfRangeException).
+        if (localPicks.Count >= LocalHumans)
+        {
+            StartLocalMatch();
+            return;
+        }
+        if (IsLocked(localBrowse)) return;
         localPicks.Add(localBrowse);
         if (localPicks.Count < LocalHumans)
         {
@@ -687,9 +717,261 @@ public class ConnectionMenu : MonoBehaviour
         StartLocalMatch();
     }
 
+    // ============================================================
+    // SELECCIÓN SIMULTÁNEA (multijugador local de 2 y entrenamiento de 2)
+    // ============================================================
+    // Cada persona en su lado (J1 a la izquierda, J2 a la derecha), eligiendo a la vez con SU dispositivo: sus
+    // flechas, su LISTO. No se puede repetir personaje: el que ya ha confirmado uno lo deja OCUPADO para el otro.
+    // El ratón cuenta como del jugador del teclado. Al estar los dos listos, empieza.
+
+    const int SimPlayers = 2;
+    const float SimStickThreshold = 0.6f;
+    readonly int[] simBrowse = new int[SimPlayers];
+    readonly bool[] simReady = new bool[SimPlayers];
+    readonly int[] simStick = new int[SimPlayers];
+    Button simPrevButton2, simNextButton2, simReadyButton2;
+    Vector3 readyButtonHome;
+    bool simLayoutApplied;
+    int simBackFrame = -1;
+    int simStartFrame = -1;
+
+    bool SimultaneousPick =>
+        localStep == LocalStep.Characters && !IsSingleplayer && LocalHumans == SimPlayers &&
+        joinedDevices.Count >= SimPlayers;
+
+    void BeginSimultaneousPick()
+    {
+        // La pulsación que ha confirmado la preparación no cuenta como LISTO de nadie.
+        simStartFrame = Time.frameCount;
+        simBrowse[0] = FirstUnlocked(0, 1);
+        simBrowse[1] = FirstUnlocked(simBrowse[0] + 1, 1);
+        for (int i = 0; i < SimPlayers; i++)
+        {
+            simReady[i] = false;
+            simStick[i] = 0;
+        }
+    }
+
+    int Other(int player) => 1 - player;
+
+    // Libre para <paramref name="player"/>: desbloqueado y no confirmado ya por el otro.
+    bool SimAvailable(int player, int index) =>
+        !IsLocked(index) && !(simReady[Other(player)] && simBrowse[Other(player)] == index);
+
+    void SimStep(int player, int step)
+    {
+        PlayerCharacterRoster roster = LocalRoster;
+        if (localStarting || simReady[player] || roster == null || roster.Count == 0) return;
+        simBrowse[player] = ((simBrowse[player] + step) % roster.Count + roster.Count) % roster.Count;
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
+        if (joinedDevices[player] is Gamepad stepPad) Racoon.Feedback.Vibration.Haptics.PlayMenu(stepPad, Racoon.Feedback.Vibration.HapticPresets.CharacterStep);
+    }
+
+    void SimReady(int player)
+    {
+        if (localStarting || simReady[player]) return;
+        if (!SimAvailable(player, simBrowse[player]))
+        {
+            // Ocupado o bloqueado: no se confirma (vibra el mando de quien lo intenta).
+            if (joinedDevices[player] is Gamepad pad) Racoon.Feedback.Vibration.Haptics.PlayMenu(pad, Racoon.Feedback.Vibration.HapticPresets.Refused);
+            return;
+        }
+        simReady[player] = true;
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
+        if (joinedDevices[player] is Gamepad readyPad) Racoon.Feedback.Vibration.Haptics.PlayMenu(readyPad, Racoon.Feedback.Vibration.HapticPresets.CharacterReady);
+        if (simReady[0] && simReady[1])
+        {
+            localPicks.Clear();
+            localPicks.Add(simBrowse[0]);
+            localPicks.Add(simBrowse[1]);
+            StartLocalMatch();
+        }
+    }
+
+    // Atrás: si estaba listo, deja de estarlo; si no, vuelve a la preparación.
+    void SimBack(int player)
+    {
+        if (localStarting) return;
+        if (simReady[player])
+        {
+            simReady[player] = false;
+            if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
+            return;
+        }
+        LocalBack();
+    }
+
+    // Cada dispositivo solo mueve a su jugador.
+    void UpdateSimultaneousInput()
+    {
+        // Ya jugando, el menú está oculto pero localStep sigue en «personajes»: sin esto, el B del dash contaba como
+        // «atrás» (quitaba el LISTO y retrocedía pasos, con sonido de botón) y el A / el stick movían la selección.
+        if (gameplayStarted || !SimultaneousPick || localStarting || Time.frameCount <= simStartFrame + 1) return;
+        for (int player = 0; player < SimPlayers; player++)
+        {
+            InputDevice device = joinedDevices[player];
+            bool left = false, right = false, ready = false, back = false;
+            if (device is Gamepad pad && pad.added)
+            {
+                float x = pad.leftStick.ReadValue().x;
+                int stick = x <= -SimStickThreshold ? -1 : x >= SimStickThreshold ? 1 : 0;
+                left = pad.dpad.left.wasPressedThisFrame || (stick == -1 && simStick[player] != -1);
+                right = pad.dpad.right.wasPressedThisFrame || (stick == 1 && simStick[player] != 1);
+                simStick[player] = stick;
+                ready = pad.buttonSouth.wasPressedThisFrame || pad.startButton.wasPressedThisFrame;
+                back = pad.buttonEast.wasPressedThisFrame;
+            }
+            else if (device is Keyboard keys && keys.added)
+            {
+                left = keys.aKey.wasPressedThisFrame || keys.leftArrowKey.wasPressedThisFrame;
+                right = keys.dKey.wasPressedThisFrame || keys.rightArrowKey.wasPressedThisFrame;
+                ready = keys.enterKey.wasPressedThisFrame || keys.numpadEnterKey.wasPressedThisFrame ||
+                        keys.spaceKey.wasPressedThisFrame;
+                back = keys.escapeKey.wasPressedThisFrame || keys.backspaceKey.wasPressedThisFrame;
+            }
+
+            if (back)
+            {
+                // Que HandleBackInput no lo cuente otra vez este mismo frame (volvería dos pasos).
+                simBackFrame = Time.frameCount;
+                SimBack(player);
+                if (!SimultaneousPick) return;
+                continue;
+            }
+            if (left) SimStep(player, -1);
+            if (right) SimStep(player, 1);
+            if (ready) SimReady(player);
+            if (localStarting) return;
+        }
+    }
+
+    // Botones (ratón): los de la izquierda son de J1 y los creados a la derecha de J2; solo los usa quien juega con
+    // el teclado (el ratón va con él). Devuelve el jugador al que pertenecen, o -1 si este ratón no puede tocarlos.
+    int MousePlayerFor(int player) =>
+        player < joinedDevices.Count && joinedDevices[player] is Keyboard ? player : -1;
+
+    void SimMouseStep(int player, int step)
+    {
+        if (MousePlayerFor(player) < 0) return;
+        SimStep(player, step);
+        Refresh();
+    }
+
+    void SimMouseReady(int player)
+    {
+        if (MousePlayerFor(player) < 0) return;
+        if (simReady[player]) SimBack(player);
+        else SimReady(player);
+        Refresh();
+    }
+
+    // Monta (o deshace) la disposición de dos columnas: flechas y LISTO también bajo el retrato de la derecha, y el
+    // LISTO original bajo el de la izquierda. Se crean copias de los botones del prefab (no hay que tocar la escena).
+    void ApplySimultaneousLayout(bool on)
+    {
+        if (on == simLayoutApplied) return;
+        RectTransform leftPortrait = localPreviewImage != null ? localPreviewImage.rectTransform : null;
+        RectTransform rightPortrait = rivalPreviewImage != null ? rivalPreviewImage.rectTransform : null;
+        if (on && (leftPortrait == null || rightPortrait == null || readyButton == null)) return;
+        simLayoutApplied = on;
+
+        if (on)
+        {
+            Vector3 delta = rightPortrait.position - leftPortrait.position;
+            simPrevButton2 ??= CloneButton(previousCharacterButton, "BTN_PreviousCharacter_P2", () => SimMouseStep(1, -1));
+            simNextButton2 ??= CloneButton(nextCharacterButton, "BTN_NextCharacter_P2", () => SimMouseStep(1, 1));
+            simReadyButton2 ??= CloneButton(readyButton, "BTN_Ready_P2", () => SimMouseReady(1));
+            if (simPrevButton2 != null) simPrevButton2.transform.position = previousCharacterButton.transform.position + delta;
+            if (simNextButton2 != null) simNextButton2.transform.position = nextCharacterButton.transform.position + delta;
+
+            readyButtonHome = readyButton.transform.position;
+            readyButton.transform.position = new Vector3(leftPortrait.position.x, readyButtonHome.y, readyButtonHome.z);
+            if (simReadyButton2 != null)
+                simReadyButton2.transform.position = new Vector3(rightPortrait.position.x, readyButtonHome.y, readyButtonHome.z);
+        }
+        else
+        {
+            readyButton.transform.position = readyButtonHome;
+        }
+
+        SetActive(simPrevButton2 != null ? simPrevButton2.gameObject : null, on);
+        SetActive(simNextButton2 != null ? simNextButton2.gameObject : null, on);
+        SetActive(simReadyButton2 != null ? simReadyButton2.gameObject : null, on);
+    }
+
+    static Button CloneButton(Button source, string name, UnityEngine.Events.UnityAction action)
+    {
+        if (source == null) return null;
+        GameObject copy = Instantiate(source.gameObject, source.transform.parent);
+        copy.name = name;
+        Button button = copy.GetComponent<Button>();
+        button.onClick.RemoveAllListeners();
+        for (int i = 0; i < button.onClick.GetPersistentEventCount(); i++)
+            button.onClick.SetPersistentListenerState(i, UnityEngine.Events.UnityEventCallState.Off);
+        button.onClick.AddListener(action);
+        return button;
+    }
+
+    void RefreshSimultaneousUI()
+    {
+        PlayerCharacterRoster roster = LocalRoster;
+        for (int player = 0; player < SimPlayers; player++)
+        {
+            PlayerCharacterDefinition character = roster != null ? roster.Get(simBrowse[player]) : null;
+            bool available = SimAvailable(player, simBrowse[player]);
+            bool ready = simReady[player];
+            Color shade = available || ready ? Color.white : TakenShade;
+            string state = ready ? Loc.F("lobby.slotpicked", player + 1, Loc.T("lobby.readydone"))
+                : Loc.F("lobby.slotchoosing", player + 1);
+            string name = character != null ? character.DisplayName : Loc.T("lobby.nocharacter");
+
+            bool left = player == 0;
+            TMP_Text nameText = left ? characterNameText : rivalNameText;
+            TMP_Text stateText = left ? localReadyText : rivalReadyText;
+            Image portrait = left ? characterPortraitImage : rivalPortraitImage;
+            RawImage previewImage = left ? localPreviewImage : rivalPreviewImage;
+            CharacterPreviewStage preview = left ? localPreview : rivalPreview;
+            Button prev = left ? previousCharacterButton : simPrevButton2;
+            Button next = left ? nextCharacterButton : simNextButton2;
+            Button readyBtn = left ? readyButton : simReadyButton2;
+
+            // «J1: Racoon»: a quién es cada lado (el LISTO de debajo dice si ya ha confirmado).
+            if (nameText != null) nameText.text = Loc.F("lobby.slotpicked", player + 1, name);
+            if (stateText != null) stateText.text = state;
+            if (portrait != null)
+            {
+                Sprite sprite = character != null ? character.portrait : null;
+                portrait.sprite = sprite;
+                portrait.enabled = sprite != null;
+                portrait.color = shade;
+            }
+            if (previewImage != null) previewImage.color = shade;
+            if (preview != null) preview.Show(character);
+            if (left && takenLockAnimator != null) takenLockAnimator.SetBool(LockedId, !available && !ready);
+
+            bool canBrowse = !localStarting && !ready;
+            if (prev != null) prev.interactable = canBrowse;
+            if (next != null) next.interactable = canBrowse;
+            if (readyBtn != null)
+            {
+                readyBtn.interactable = !localStarting && (available || ready);
+                TMP_Text label = readyBtn.GetComponentInChildren<TMP_Text>();
+                if (label != null)
+                    label.text = Loc.T(ready ? "lobby.readydone"
+                        : IsLocked(simBrowse[player]) ? "lobby.locked"
+                        : !available ? "lobby.taken" : "lobby.ready");
+            }
+        }
+
+        if (characterRingImage != null && characterColors != null && characterColors.Length > 0)
+            characterRingImage.color = characterColors[Mathf.Clamp(simBrowse[0], 0, characterColors.Length - 1)];
+        int readyCount = (simReady[0] ? 1 : 0) + (simReady[1] ? 1 : 0);
+        if (readyStatusText != null) readyStatusText.text = Loc.F("lobby.playersready", readyCount, SimPlayers);
+    }
+
     void StartLocalMatch()
     {
-        if (!CanStartNetwork()) return;
+        if (localStarting) return;
 
         GameSession.Slots.Clear();
         var used = new System.Collections.Generic.List<int>(localPicks);
@@ -701,7 +983,8 @@ public class ConnectionMenu : MonoBehaviour
                 isAI = false,
                 // Singleplayer: cambia al último dispositivo usado, como en online. Local: el suyo y ningún otro.
                 // Entrenamiento con una persona: como singleplayer (cualquier dispositivo).
-                device = IsSingleplayer || (IsTraining && LocalHumans == 1) ? null : joinedDevices[i],
+                device = IsSingleplayer || (IsTraining && LocalHumans == 1) || i >= joinedDevices.Count
+                    ? null : joinedDevices[i],
             });
         }
 
@@ -715,7 +998,6 @@ public class ConnectionMenu : MonoBehaviour
         }
 
         localStarting = true;
-        networkTestMenu.StartLocalOnlyHost();
         StartCoroutine(StartLocalMatchWhenReady());
     }
 
@@ -736,7 +1018,21 @@ public class ConnectionMenu : MonoBehaviour
 
     IEnumerator StartLocalMatchWhenReady()
     {
+        // La red puede estar ocupada un momento (iniciando los servicios online al abrir el menú, cerrando la partida
+        // anterior...): se espera a que quede libre en vez de ignorar el LISTO.
         float timeout = Time.unscaledTime + 10f;
+        while (!CanStartNetwork() && Time.unscaledTime < timeout)
+            yield return null;
+        if (!CanStartNetwork())
+        {
+            Debug.LogError("ConnectionMenu: la red sigue ocupada, no se puede empezar la partida local.", this);
+            localStarting = false;
+            if (SimultaneousPick) simReady[0] = simReady[1] = false;
+            yield break;
+        }
+        networkTestMenu.StartLocalOnlyHost();
+
+        timeout = Time.unscaledTime + 10f;
         while (Time.unscaledTime < timeout)
         {
             NetworkManager manager = NetworkManager.Singleton;
@@ -751,6 +1047,7 @@ public class ConnectionMenu : MonoBehaviour
 
         Debug.LogError("ConnectionMenu: no se pudo empezar la partida local.", this);
         localStarting = false;
+        if (SimultaneousPick) simReady[0] = simReady[1] = false;
         if (networkTestMenu != null) networkTestMenu.LeaveGame();
     }
 
@@ -821,12 +1118,18 @@ public class ConnectionMenu : MonoBehaviour
 
     void RefreshLocalCharacterUI()
     {
+        if (SimultaneousPick)
+        {
+            RefreshSimultaneousUI();
+            return;
+        }
+
         PlayerCharacterRoster roster = LocalRoster;
         PlayerCharacterDefinition selected = roster != null ? roster.Get(localBrowse) : null;
         bool locked = IsLocked(localBrowse);
         int turn = Mathf.Min(localPicks.Count, LocalHumans - 1);
 
-        if (characterNameText != null) characterNameText.text = selected != null ? selected.displayName : Loc.T("lobby.nocharacter");
+        if (characterNameText != null) characterNameText.text = selected != null ? selected.DisplayName : Loc.T("lobby.nocharacter");
         if (characterPortraitImage != null)
         {
             Sprite portrait = selected != null ? selected.portrait : null;
@@ -851,7 +1154,7 @@ public class ConnectionMenu : MonoBehaviour
         if (rivalNameText != null)
             rivalNameText.text = IsTraining && previous == null ? Loc.T("lobby.training.info")
                 : IsSingleplayer ? Loc.F("lobby.vsai", GameSession.PlayerCount - 1)
-                : previous != null ? Loc.F("lobby.slotpicked", localPicks.Count, previous.displayName) : "";
+                : previous != null ? Loc.F("lobby.slotpicked", localPicks.Count, previous.DisplayName) : "";
 
         if (readyStatusText != null) readyStatusText.text = Loc.F("lobby.playersready", localPicks.Count, LocalHumans);
         if (localReadyText != null) localReadyText.text = Loc.F("lobby.slotchoosing", turn + 1);
@@ -890,7 +1193,7 @@ public class ConnectionMenu : MonoBehaviour
     public void CreateOnline()
     {
         if (!CanStartNetwork()) return;
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         networkTestMenu.CreateOnlineGame();
     }
 
@@ -905,7 +1208,7 @@ public class ConnectionMenu : MonoBehaviour
             return;
         }
 
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         networkTestMenu.SetJoinCode(code.ToUpperInvariant());
         networkTestMenu.JoinOnlineGame();
     }
@@ -914,7 +1217,7 @@ public class ConnectionMenu : MonoBehaviour
     public void SearchOnlineGames()
     {
         if (!CanStartNetwork()) return;
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         searchRequested = true;
         networkTestMenu.SearchOnlineGames();
     }
@@ -923,13 +1226,13 @@ public class ConnectionMenu : MonoBehaviour
     public void JoinFoundGame(int index)
     {
         if (!CanStartNetwork()) return;
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         networkTestMenu.JoinFoundGame(index);
     }
 
     public void CopySessionCode()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         if (networkTestMenu != null && !string.IsNullOrEmpty(networkTestMenu.SessionCode))
         {
             GUIUtility.systemCopyBuffer = networkTestMenu.SessionCode;
@@ -938,7 +1241,7 @@ public class ConnectionMenu : MonoBehaviour
 
     public void CancelConnection()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         if (networkTestMenu != null) networkTestMenu.LeaveGame();
         else if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening)
             NetworkManager.Singleton.Shutdown();
@@ -952,7 +1255,7 @@ public class ConnectionMenu : MonoBehaviour
             return;
         }
 
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         page = Page.Mode;
         dismissedStatus = null;
         if (networkTestMenu != null) networkTestMenu.LeaveGame();
@@ -963,7 +1266,7 @@ public class ConnectionMenu : MonoBehaviour
 
     public void ReturnFromOnline()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         page = Page.Mode;
         dismissedStatus = null;
         if (networkTestMenu != null) networkTestMenu.LeaveGame();
@@ -985,7 +1288,9 @@ public class ConnectionMenu : MonoBehaviour
 
     public void PreviousCharacter()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (SimultaneousPick) { SimMouseStep(0, -1); return; }   // botones de la izquierda = J1
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
+        PlayMenuHaptic(Racoon.Feedback.Vibration.HapticPresets.CharacterStep);
         if (localStep == LocalStep.Characters) LocalStepCharacter(-1);
         else if (Lobby != null) Lobby.PreviousCharacter();
         Refresh();
@@ -993,7 +1298,9 @@ public class ConnectionMenu : MonoBehaviour
 
     public void NextCharacter()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (SimultaneousPick) { SimMouseStep(0, 1); return; }
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
+        PlayMenuHaptic(Racoon.Feedback.Vibration.HapticPresets.CharacterStep);
         if (localStep == LocalStep.Characters) LocalStepCharacter(1);
         else if (Lobby != null) Lobby.NextCharacter();
         Refresh();
@@ -1001,10 +1308,18 @@ public class ConnectionMenu : MonoBehaviour
 
     public void ReadyCharacter()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (SimultaneousPick) { SimMouseReady(0); return; }
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
+        PlayMenuHaptic(Racoon.Feedback.Vibration.HapticPresets.CharacterReady);
         if (localStep == LocalStep.Characters) LocalReady();
         else if (Lobby != null) Lobby.ReadyLocalPlayer();
         Refresh();
+    }
+
+    // Elegir personaje con mando: el cambio y el «listo» se notan en ese mando (con ratón/teclado, nada).
+    static void PlayMenuHaptic(Racoon.Feedback.Vibration.HapticCue cue)
+    {
+        if (InputDeviceTracker.LastUsedDevice is Gamepad pad) Racoon.Feedback.Vibration.Haptics.PlayMenu(pad, cue);
     }
 
     // ============================================================
@@ -1030,6 +1345,8 @@ public class ConnectionMenu : MonoBehaviour
         }
 
         wasConnected = listening;
+        // Dos columnas (flechas y LISTO por jugador) solo durante la selección simultánea; si no, como en el prefab.
+        ApplySimultaneousLayout(SimultaneousPick && !gameplayStarted);
         if (gameplayStarted) return;
 
         if (listening && lobby != null && lobby.IsSpawned && lobby.GameStarted)
@@ -1279,7 +1596,7 @@ public class ConnectionMenu : MonoBehaviour
         if (rivalNameText != null)
         {
             rivalNameText.text = rival == null ? Loc.T("lobby.rivalwaiting")
-                : Loc.F(lobby.IsRivalReady ? "lobby.rivalready" : "lobby.rival", rival.displayName);
+                : Loc.F(lobby.IsRivalReady ? "lobby.rivalready" : "lobby.rival", rival.DisplayName);
         }
 
         if (readyStatusText != null) readyStatusText.text = Loc.F("lobby.playersready", lobby.ReadyCount, lobby.MaxPlayers);
@@ -1328,6 +1645,8 @@ public class ConnectionMenu : MonoBehaviour
         }
 
         SetMenuVisible(false);
+        // Que no quede seleccionado ningún botón del menú oculto (el Submit del mando lo pulsaría).
+        if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
 
         if (gameplayUI != null)
             gameplayUI.SetActive(true);
@@ -1391,7 +1710,7 @@ public class ConnectionMenu : MonoBehaviour
 
         PlayerController.SetLocalInputEnabled(true);
 
-        Debug.Log("START!! La partida ha comenzado.");
+        Racoon.GameLog.Log("START!! La partida ha comenzado.");
     }
 
     void SetMenuVisible(bool visible)
@@ -1412,19 +1731,21 @@ public class ConnectionMenu : MonoBehaviour
         }
 
         Cursor.visible = visible;
-        Cursor.lockState = visible ? CursorLockMode.None : CursorLockMode.Locked;
+        // Confined y no Locked: con el cursor bloqueado la posición del ratón se queda en el centro de la pantalla y el
+        // apuntado con ratón (PlayerInputHandler.PointerPosition) dejaba de funcionar.
+        Cursor.lockState = visible ? CursorLockMode.None : CursorLockMode.Confined;
     }
 
     public void CloseConnectionMenu()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         gameplayStarted = true;
         SetMenuVisible(false);
     }
 
     public async void BackToMainMenu()
     {
-        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+        if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         Time.timeScale = 1f;
         Cursor.visible = true;
         Cursor.lockState = CursorLockMode.None;

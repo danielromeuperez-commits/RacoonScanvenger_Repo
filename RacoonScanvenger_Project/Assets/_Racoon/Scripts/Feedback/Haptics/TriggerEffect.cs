@@ -116,6 +116,124 @@ namespace Racoon.Feedback.Vibration
             };
         }
 
+        /// <summary>
+        /// Vibración con amplitud distinta en cada zona (10 valores 0-8): p. ej. que crezca a medida que aprietas.
+        /// </summary>
+        public static TriggerEffect VibrationZones(int frequency, params int[] amplitudes)
+        {
+            frequency = Mathf.Clamp(frequency, 0, 255);
+            if (frequency == 0 || amplitudes == null) return Off;
+            uint ampZones = 0;
+            ushort activeZones = 0;
+            for (int i = 0; i < 10 && i < amplitudes.Length; i++)
+            {
+                int a = Mathf.Clamp(amplitudes[i], 0, 8);
+                if (a == 0) continue;
+                ampZones |= (uint)((a - 1) & 0x07) << (3 * i);
+                activeZones |= (ushort)(1 << i);
+            }
+            if (activeZones == 0) return Off;
+            return new TriggerEffect
+            {
+                b0 = 0x26,
+                b1 = (byte)(activeZones & 0xff), b2 = (byte)(activeZones >> 8),
+                b3 = (byte)(ampZones & 0xff), b4 = (byte)((ampZones >> 8) & 0xff),
+                b5 = (byte)((ampZones >> 16) & 0xff), b6 = (byte)((ampZones >> 24) & 0xff),
+                b9 = (byte)frequency,
+            };
+        }
+
+        /// <summary>
+        /// "Arco": resistencia que crece entre dos zonas y, al pasar el final, salta de vuelta con un chasquido
+        /// (<paramref name="snapForce"/>). Start 0-8, end start+1..8, fuerzas 1-8.
+        /// </summary>
+        public static TriggerEffect Bow(int startZone, int endZone, int strength, int snapForce)
+        {
+            startZone = Mathf.Clamp(startZone, 0, 8);
+            endZone = Mathf.Clamp(endZone, startZone + 1, 8);
+            strength = Mathf.Clamp(strength, 1, 8);
+            snapForce = Mathf.Clamp(snapForce, 1, 8);
+            ushort zones = (ushort)((1 << startZone) | (1 << endZone));
+            uint pair = (uint)(((strength - 1) & 0x07) | (((snapForce - 1) & 0x07) << 3));
+            return new TriggerEffect
+            {
+                b0 = 0x22,
+                b1 = (byte)(zones & 0xff), b2 = (byte)(zones >> 8),
+                b3 = (byte)(pair & 0xff), b4 = (byte)(pair >> 8),
+            };
+        }
+
+        /// <summary>
+        /// "Galope": dos toques rítmicos (como cascos o un gateo) entre dos zonas. Pies 0-7 marcan cuándo cae cada
+        /// toque dentro del ciclo; <paramref name="frequency"/> = ciclos por segundo (1-255).
+        /// </summary>
+        public static TriggerEffect Galloping(int startZone, int endZone, int firstFoot, int secondFoot, int frequency)
+        {
+            startZone = Mathf.Clamp(startZone, 0, 8);
+            endZone = Mathf.Clamp(endZone, startZone + 1, 9);
+            firstFoot = Mathf.Clamp(firstFoot, 0, 6);
+            secondFoot = Mathf.Clamp(secondFoot, firstFoot + 1, 7);
+            frequency = Mathf.Clamp(frequency, 1, 255);
+            ushort zones = (ushort)((1 << startZone) | (1 << endZone));
+            return new TriggerEffect
+            {
+                b0 = 0x23,
+                b1 = (byte)(zones & 0xff), b2 = (byte)(zones >> 8),
+                b3 = (byte)((secondFoot & 0x07) | ((firstFoot & 0x07) << 3)),
+                b4 = (byte)frequency,
+            };
+        }
+
+        /// <summary>
+        /// "Máquina": vibración que alterna entre dos amplitudes (0-7) cada <paramref name="period"/> décimas de
+        /// segundo, a <paramref name="frequency"/> Hz. Un motor, un mecanismo, algo vivo.
+        /// </summary>
+        public static TriggerEffect Machine(int startZone, int endZone, int amplitudeA, int amplitudeB, int frequency, int period)
+        {
+            startZone = Mathf.Clamp(startZone, 0, 8);
+            endZone = Mathf.Clamp(endZone, startZone + 1, 9);
+            amplitudeA = Mathf.Clamp(amplitudeA, 0, 7);
+            amplitudeB = Mathf.Clamp(amplitudeB, 0, 7);
+            frequency = Mathf.Clamp(frequency, 1, 255);
+            period = Mathf.Clamp(period, 0, 255);
+            ushort zones = (ushort)((1 << startZone) | (1 << endZone));
+            return new TriggerEffect
+            {
+                b0 = 0x27,
+                b1 = (byte)(zones & 0xff), b2 = (byte)(zones >> 8),
+                b3 = (byte)((amplitudeA & 0x07) | ((amplitudeB & 0x07) << 3)),
+                b4 = (byte)frequency,
+                b5 = (byte)period,
+            };
+        }
+
+        /// <summary>
+        /// Cuánto se nota este efecto "en la mano" (0-1) si el mando no tiene gatillos adaptativos: los demás mandos
+        /// lo replican con un toque de motor. Solo los efectos que vibran o dan un golpe cuentan.
+        /// </summary>
+        public float RumbleEquivalent
+        {
+            get
+            {
+                switch (b0)
+                {
+                    case 0x26: // vibración: la amplitud mayor de las zonas
+                    {
+                        uint zones = (uint)(b3 | (b4 << 8) | (b5 << 16) | (b6 << 24));
+                        int max = 0;
+                        for (int i = 0; i < 10; i++)
+                            if (((b1 | (b2 << 8)) & (1 << i)) != 0) max = Mathf.Max(max, (int)((zones >> (3 * i)) & 7) + 1);
+                        return max / 8f;
+                    }
+                    case 0x27: return Mathf.Max(b3 & 7, (b3 >> 3) & 7) / 7f;
+                    case 0x23: return 0.45f;
+                    case 0x25: return 0.35f + 0.05f * (b3 & 7);
+                    case 0x22: return 0.3f + 0.05f * ((b3 >> 3) & 7);
+                    default: return 0f;
+                }
+            }
+        }
+
         public void CopyTo(Span<byte> dest)
         {
             dest[0] = b0; dest[1] = b1; dest[2] = b2; dest[3] = b3; dest[4] = b4; dest[5] = b5;

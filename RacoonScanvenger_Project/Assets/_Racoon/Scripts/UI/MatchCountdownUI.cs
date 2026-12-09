@@ -1,4 +1,4 @@
-using System;
+Ôªøusing System;
 using System.Collections;
 using TMPro;
 using UnityEngine;
@@ -8,7 +8,7 @@ public class MatchCountdownUI : MonoBehaviour
     [Header("UI")]
     [SerializeField] TMP_Text countdownText;
 
-    [Header("AnimaciÛn")]
+    [Header("Animaci√≥n")]
     [SerializeField] float numberDuration = 0.75f;
     [SerializeField] float startDuration = 0.9f;
 
@@ -30,7 +30,7 @@ public class MatchCountdownUI : MonoBehaviour
     }
 
     // ============================================================
-    // CUENTA ATR¡S COMPLETA
+    // CUENTA ATR√ÅS COMPLETA
     // ============================================================
 
     public IEnumerator PlayCountdown(Action onStart)
@@ -48,7 +48,7 @@ public class MatchCountdownUI : MonoBehaviour
         countdownText.gameObject.SetActive(true);
 
         // 3
-        PersistentMusic.Instance?.PlayTickSound();
+        PersistentMusic.Instance?.PlayTickSound(); Racoon.Feedback.Vibration.Haptics.PlayLocalHumans(Racoon.Feedback.Vibration.HapticPresets.CountdownTick);
         yield return AnimateText(
             "3",
             numberDuration,
@@ -57,7 +57,7 @@ public class MatchCountdownUI : MonoBehaviour
         );
 
         // 2
-        PersistentMusic.Instance?.PlayTickSound();
+        PersistentMusic.Instance?.PlayTickSound(); Racoon.Feedback.Vibration.Haptics.PlayLocalHumans(Racoon.Feedback.Vibration.HapticPresets.CountdownTick);
         yield return AnimateText(
             "2",
             numberDuration,
@@ -66,7 +66,7 @@ public class MatchCountdownUI : MonoBehaviour
         );
 
         // 1
-        PersistentMusic.Instance?.PlayTickSound();
+        PersistentMusic.Instance?.PlayTickSound(); Racoon.Feedback.Vibration.Haptics.PlayLocalHumans(Racoon.Feedback.Vibration.HapticPresets.CountdownTick);
         yield return AnimateText(
             "1",
             numberDuration,
@@ -75,13 +75,13 @@ public class MatchCountdownUI : MonoBehaviour
         );
 
         // ========================================================
-        // AQUÕ EMPIEZA REALMENTE LA PARTIDA
+        // AQU√ç EMPIEZA REALMENTE LA PARTIDA
         // ========================================================
 
         onStart?.Invoke();
 
         // START!!
-        PersistentMusic.Instance?.PlayStartSound();
+        PersistentMusic.Instance?.PlayStartSound(); Racoon.Feedback.Vibration.Haptics.PlayLocalHumans(Racoon.Feedback.Vibration.HapticPresets.CountdownGo);
         yield return AnimateText(
             Racoon.UI.Localization.Loc.T("match.start"),
             startDuration,
@@ -93,7 +93,7 @@ public class MatchCountdownUI : MonoBehaviour
     }
 
     // ============================================================
-    // ANIMACI”N DE CADA TEXTO
+    // ANIMACI√ìN DE CADA TEXTO
     // ============================================================
 
     IEnumerator AnimateText(
@@ -127,7 +127,7 @@ public class MatchCountdownUI : MonoBehaviour
                     timer / duration
                 );
 
-            // Hace que empiece r·pido y termine suave.
+            // Hace que empiece r√°pido y termine suave.
             float smooth =
                 1f - Mathf.Pow(
                     1f - t,
@@ -149,7 +149,7 @@ public class MatchCountdownUI : MonoBehaviour
                 Vector3.one * scale;
 
             // ====================================================
-            // ROTACI”N
+            // ROTACI√ìN
             // ====================================================
 
             float rotation =
@@ -172,7 +172,7 @@ public class MatchCountdownUI : MonoBehaviour
 
             float alpha;
 
-            // Aparece r·pidamente.
+            // Aparece r√°pidamente.
             if (t < 0.15f)
             {
                 alpha =

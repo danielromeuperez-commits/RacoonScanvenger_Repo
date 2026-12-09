@@ -5846,6 +5846,7 @@ GameObject:
   - component: {fileID: 3437902154124919412}
   - component: {fileID: 3554093988182289430}
   - component: {fileID: 6904006797015639349}
+  - component: {fileID: 8706171421890492166}
   m_Layer: 5
   m_Name: Space
   m_TagString: Untagged
@@ -5853,6 +5854,20 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
+--- !u!114 &8706171421890492166
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8706171421890492165}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3f6c2a8e9d1b4c7a8e5f0b2d4a6c8e1f, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Racoon.UI.Localization.LocalizedSprite
+  english: {fileID: 21300000, guid: c7b233d5626945c78e202e8ad2316b6c, type: 3}
+  spanish: {fileID: 21300000, guid: 6c7a859a46ec419c9b639e0a9c594a6b, type: 3}
 --- !u!224 &3437902154124919412
 RectTransform:
   m_ObjectHideFlags: 0

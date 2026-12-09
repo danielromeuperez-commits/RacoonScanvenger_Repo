@@ -75,7 +75,7 @@ public class eventSpawnItem : NetworkBehaviour, IGameEvent
                 }
             }
 
-            Debug.Log($"¡EVENTO DE ÍTEM! Se han instanciado {spawnedCount} plátanos en el mapa.");
+            Racoon.GameLog.Log($"¡EVENTO DE ÍTEM! Se han instanciado {spawnedCount} plátanos en el mapa.");
         }
         else
         {

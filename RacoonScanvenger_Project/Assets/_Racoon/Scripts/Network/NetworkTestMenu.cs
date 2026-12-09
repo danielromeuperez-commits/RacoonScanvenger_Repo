@@ -183,7 +183,7 @@ namespace Racoon.Network
             if (networkManager.IsListening ||
                 networkManager.ShutdownInProgress)
             {
-                Debug.Log(
+                Racoon.GameLog.Log(
                     "[Red] Había una conexión anterior activa. " +
                     "Cerrándola antes de crear el nuevo Host..."
                 );
@@ -284,7 +284,7 @@ namespace Racoon.Network
         {
             NetworkConfig config = networkManager.NetworkConfig;
             string prefabs = string.Join(", ", config.Prefabs.NetworkPrefabOverrideLinks.Keys.OrderBy(hash => hash));
-            Debug.Log($"[Red] {role} · Config hash {config.GetConfig(false)} · TickRate {config.TickRate} · " +
+            Racoon.GameLog.Log($"[Red] {role} · Config hash {config.GetConfig(false)} · TickRate {config.TickRate} · " +
                       $"Approval {config.ConnectionApproval} · SceneMgmt {config.EnableSceneManagement} · Prefabs: {prefabs}");
         }
 

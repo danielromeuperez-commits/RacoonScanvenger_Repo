@@ -203,12 +203,37 @@ namespace Racoon.Items
                 return;
             }
 
+            HandleGroundContact(collision);
+        }
+
+        // Apoyada encima de un mueble sin un choque nuevo (p. ej. tras un salto bloqueado): sigue intentando bajar.
+        void OnCollisionStay(Collision collision)
+        {
+            if (!IsServer || landed || body == null || body.isKinematic) return;
+            if (collision.collider.GetComponentInParent<PlayerController>() != null) return;
+            HandleGroundContact(collision);
+        }
+
+        void FixedUpdate()
+        {
+            if (IsServer && !landed) Bounce.TrackVelocity();
+        }
+
+        ItemFurnitureBounce bounce;
+        ItemFurnitureBounce Bounce => bounce ??= new ItemFurnitureBounce(body);
+
+        void HandleGroundContact(Collision collision)
+        {
             // Solo se queda quieta cuando toca una superficie
             // suficientemente horizontal, no al chocar contra una pared.
             foreach (ContactPoint contact in collision.contacts)
             {
                 if (contact.normal.y < groundNormalThreshold)
                     continue;
+
+                // Encima de un mueble: saltitos en la misma dirección hasta llegar al suelo.
+                if (Bounce.TryBounce(contact.point, collision.collider))
+                    return;
 
                 Land();
                 return;
@@ -248,6 +273,7 @@ namespace Racoon.Items
 
             landed = false;
             armedNotified = false;
+            Bounce.Reset();
             body.isKinematic = false;
             body.linearVelocity = direction * kickSpeed + Vector3.up * kickUpSpeed;
             body.maxAngularVelocity = Mathf.Max(body.maxAngularVelocity, 20f);
@@ -408,6 +434,11 @@ namespace Racoon.Items
             if (player == null)
                 return;
 
+            // Recién levantado de otro resbalón: pasa por encima sin gastar la cáscara (si no, se encadenaban plátanos
+            // y la víctima no recuperaba el control).
+            if (player.IsStunImmune)
+                return;
+
             ServerSlip(player);
         }
 
@@ -423,9 +454,6 @@ namespace Racoon.Items
             // intente eliminarla otra vez.
             CancelInvoke(nameof(RemoveBanana));
 
-            // Resbalón: patina con su impulso y gira (PlayerController.ServerApplyItemStun).
-            player.ServerApplyItemStun(stunDuration, true);
-
             // La cáscara sale despedida alejándose de quien la ha pisado.
             Vector3 kick = transform.position - player.transform.position;
             kick.y = 0f;
@@ -433,9 +461,9 @@ namespace Racoon.Items
             kick.y = 0f;
             kick = kick.normalized;
 
-            // Se le cae algo de la bolsa, hacia donde iba.
-            if (slipLootDropFraction > 0f && player.TryGetComponent(out PlayerLoot loot))
-                loot.ServerDropLoot(kick, slipLootDropFraction);
+            // Resbalón: patina con su impulso y gira (PlayerController.ServerApplyItemStun). Se le cae algo de la
+            // bolsa hacia donde iba, pero solo si de verdad resbala (con el chile, tirado o inmune no pierde nada).
+            player.ServerApplyItemStun(stunDuration, true, slipLootDropFraction, kick);
 
             SlipRpc(kick, player.transform.position, player.NetworkObjectId,
                 thrower != null ? thrower.NetworkObjectId : ulong.MaxValue);
@@ -461,14 +489,13 @@ namespace Racoon.Items
             PlayerController owner = Find(throwerId);
 
             slipSfx.Play(victimPosition);
-            PlayerRumble.Rumble(victim, 0.6f, 0.4f, 0.25f);
+            // La vibración del resbalón la pone PlayerHaptics al tumbarle de verdad (PlayerController.ItemStunned):
+            // antes vibraba aquí y allí a la vez.
 
-            // >>> AÑADIR ESTO: Reproducir los sonidos de resbalón y mareo en el cliente local (dueño) <<<
+            // Resbalón en el cliente dueño. El mareo (15) lo pone ya PlayerController al tumbarle (ItemStunRpc), en un
+            // canal que se corta al levantarse; aquí sonaba otra vez, duplicado.
             if (victim != null && victim.IsOwner && AudioManager.Instance != null)
-            {
-                AudioManager.Instance.PlaySFX(21); // Sonido de resbalar con el plátano
-                AudioManager.Instance.PlaySFX(15); // Sonido de dizzy al quedarse tirado
-            }
+                AudioManager.Instance.PlaySFX(SfxId.Slip); // Sonido de resbalar con el plátano
 
             if (victim != null)
                 Slipped?.Invoke(victim, owner);

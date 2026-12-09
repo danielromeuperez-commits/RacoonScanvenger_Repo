@@ -1,5 +1,8 @@
-using System;
+﻿using System;
+using Racoon;
+using Racoon.Events;
 using Racoon.Player;
+using Racoon.UI.Localization;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -12,14 +15,35 @@ public class MatchTimer : NetworkBehaviour
     [Tooltip("Déjalo desactivado si utilizas el lobby de selección de personaje.")]
     [SerializeField] bool autoStart = false;
 
-    readonly NetworkVariable<double> matchEndTime = new(0);
+    [Header("Recta final")]
+    [Tooltip("Segundos restantes a los que se avisa a todos de que vendan («¡VENDE YA!»). 0 = sin aviso.")]
+    [SerializeField, Min(0f)] float sellWarningAt = 20f;
+    [SerializeField] Color sellWarningAccent = new(1f, 0.45f, 0.35f);
+    [Tooltip("Piel de la cinta del aviso (Verde, Amarillo o Rojo).")]
+    [SerializeField] string sellWarningSkin = "Rojo";
+    [Tooltip("Segundos restantes a partir de los que la música va un poco más rápida. 0 = nunca.")]
+    [SerializeField, Min(0f)] float musicRushAt = 30f;
+    [Tooltip("Pitch de la música en la recta final.")]
+    [SerializeField, Range(1f, 1.3f)] float musicRushPitch = 1.08f;
+
+    /// <summary>
+    /// Reloj de la partida: «en <see cref="time"/> (hora de GameClock) quedaban <see cref="remaining"/> segundos y
+    /// el cronómetro corre a <see cref="scale"/>». Todo en una sola variable para que los clientes nunca vean una
+    /// mezcla de valores viejos y nuevos al cambiar la velocidad.
+    /// </summary>
+    public struct ClockAnchor : INetworkSerializeByMemcpy
+    {
+        public double time;
+        public float remaining;
+        public float scale;
+    }
+
+    readonly NetworkVariable<ClockAnchor> anchor = new(new ClockAnchor { remaining = 0f, scale = 1f });
     readonly NetworkVariable<bool> matchRunning = new(false);
     readonly NetworkVariable<bool> matchFinished = new(false);
 
-    // Multiplicador de velocidad permanente para el resto de la partida
-    readonly NetworkVariable<float> timeScale = new(1f);
-
-    double lastServerTime = 0;
+    bool sellWarningSent;
+    float musicPitchApplied = 1f;
 
     public event Action MatchEnded;
 
@@ -27,7 +51,7 @@ public class MatchTimer : NetworkBehaviour
     public bool IsFinished => matchFinished.Value;
     public float Duration => matchDuration;
     /// <summary>Multiplicador de velocidad actual del cronómetro (1 = normal).</summary>
-    public float TimeScale => timeScale.Value;
+    public float TimeScale => anchor.Value.scale;
 
     public float TimeRemaining
     {
@@ -44,18 +68,19 @@ public class MatchTimer : NetworkBehaviour
             if (!matchRunning.Value)
                 return matchDuration;
 
-            return Mathf.Max(
-                0f,
-                (float)(matchEndTime.Value - NetworkManager.ServerTime.Time)
-            );
+            return Mathf.Max(0f, RemainingAt(GameClock.Now));
         }
+    }
+
+    float RemainingAt(double now)
+    {
+        ClockAnchor a = anchor.Value;
+        return a.remaining - (float)((now - a.time) * a.scale);
     }
 
     public override void OnNetworkSpawn()
     {
         matchFinished.OnValueChanged += OnMatchFinishedChanged;
-
-        lastServerTime = NetworkManager.ServerTime.Time;
 
         // Solo se utilizará si quieres probar el MatchTimer
         // sin pasar por el lobby.
@@ -66,10 +91,13 @@ public class MatchTimer : NetworkBehaviour
     public override void OnNetworkDespawn()
     {
         matchFinished.OnValueChanged -= OnMatchFinishedChanged;
+        SetMusicPitch(1f);
     }
 
     void Update()
     {
+        UpdateMusicRush();
+
         if (!IsServer ||
             !matchRunning.Value ||
             matchFinished.Value)
@@ -77,32 +105,16 @@ public class MatchTimer : NetworkBehaviour
             return;
         }
 
-        double currentServerTime =
-            NetworkManager.ServerTime.Time;
+        float remaining = RemainingAt(GameClock.Now);
 
-        double deltaTime =
-            currentServerTime - lastServerTime;
-
-        lastServerTime =
-            currentServerTime;
-
-        // Si la escala de tiempo cambió
-        // (ej: x2 o x3), consumimos tiempo extra.
-        if (timeScale.Value != 1f &&
-            deltaTime > 0)
+        if (!sellWarningSent && sellWarningAt > 0f && remaining <= sellWarningAt && remaining > 1f)
         {
-            double extraTimePassed =
-                deltaTime * (timeScale.Value - 1.0);
-
-            matchEndTime.Value -=
-                extraTimePassed;
+            sellWarningSent = true;
+            SellWarningRpc();
         }
 
-        if (NetworkManager.ServerTime.Time <
-            matchEndTime.Value)
-        {
+        if (remaining > 0f)
             return;
-        }
 
         matchRunning.Value = false;
 
@@ -124,44 +136,48 @@ public class MatchTimer : NetworkBehaviour
         if (matchRunning.Value)
             return;
 
+        sellWarningSent = false;
+        anchor.Value = new ClockAnchor { time = GameClock.Now, remaining = matchDuration, scale = 1f };
         matchFinished.Value = false;
         matchRunning.Value = true;
 
-        timeScale.Value = 1f;
-
-        lastServerTime =
-            NetworkManager.ServerTime.Time;
-
-        matchEndTime.Value =
-            NetworkManager.ServerTime.Time +
-            matchDuration;
-
-        Debug.Log(
-            $"MatchTimer: comienza la partida. " +
-            $"Duración: {matchDuration} segundos."
-        );
+        Racoon.GameLog.Log($"MatchTimer: comienza la partida. Duración: {matchDuration} segundos.");
     }
 
     // ============================================================
     // MULTIPLICADOR DE TIEMPO
     // ============================================================
 
-    public void ApplyTimeMultiplier(
-        float multiplier)
+    public void ApplyTimeMultiplier(float multiplier)
     {
-        if (!IsServer ||
-            !matchRunning.Value)
-        {
+        if (!IsServer || !matchRunning.Value)
             return;
-        }
 
-        timeScale.Value =
-            Mathf.Max(0.1f, multiplier);
+        // Se re-ancla: lo que quedaba hasta ahora se queda como estaba y solo lo que falta corre más deprisa.
+        double now = GameClock.Now;
+        anchor.Value = new ClockAnchor
+        {
+            time = now,
+            remaining = Mathf.Max(0f, RemainingAt(now)),
+            scale = Mathf.Max(0.1f, multiplier),
+        };
 
-        Debug.Log(
-            $"MatchTimer: ¡El cronómetro correrá a " +
-            $"x{timeScale.Value} durante el resto de la partida!"
-        );
+        Racoon.GameLog.Log($"MatchTimer: ¡el cronómetro correrá a x{anchor.Value.scale} durante el resto de la partida!");
+    }
+
+    public void ApplyCustomTimeReduction(float secondsToSubtract)
+    {
+        if (!IsServer || !matchRunning.Value)
+            return;
+
+        double now = GameClock.Now;
+        ClockAnchor a = anchor.Value;
+        anchor.Value = new ClockAnchor
+        {
+            time = now,
+            remaining = Mathf.Max(0f, RemainingAt(now) - secondsToSubtract),
+            scale = a.scale,
+        };
     }
 
     // ============================================================
@@ -173,79 +189,105 @@ public class MatchTimer : NetworkBehaviour
         if (!IsServer)
             return;
 
-        // De 2 a 4 jugadores (las partidas locales tienen 3-4): gana quien mas puntos ha vendido; si empatan los
-        // primeros, empate. La identidad es PlayerController.PlayerKey (OwnerClientId en online, hueco en local).
-        PlayerLoot[] players =
-            FindObjectsByType<PlayerLoot>(
-                FindObjectsSortMode.None
-            );
+        // Gana quien más puntos ha vendido. Si los primeros empatan, desempata lo que llevan en la bolsa sin vender;
+        // si también empatan, es empate. La identidad es PlayerController.PlayerKey (OwnerClientId en online, hueco
+        // en local). El juego es como mínimo 1 contra 1: con menos de 2 jugadores no hay resultado.
+        var players = new System.Collections.Generic.List<PlayerLoot>();
+        foreach (PlayerController controller in PlayerController.All)
+            if (controller != null && controller.TryGetComponent(out PlayerLoot loot))
+                players.Add(loot);
 
-        if (players.Length < 2)
+        if (players.Count < 2)
         {
-            Debug.LogWarning(
-                "No hay suficientes jugadores " +
-                "para determinar un ganador."
-            );
-
+            Debug.LogWarning("No hay suficientes jugadores para determinar un ganador.");
             return;
         }
 
-        Array.Sort(players, (a, b) => Key(a).CompareTo(Key(b)));
+        players.Sort((a, b) => Key(a).CompareTo(Key(b)));
 
-        int best = int.MinValue;
-        int bestCount = 0;
         PlayerLoot winner = null;
+        int bestCount = 0;
         var summary = new System.Text.StringBuilder("RESULTADO FINAL ->");
         foreach (PlayerLoot player in players)
         {
-            summary.Append($" | Jugador {Key(player)}: {player.BankedPoints} puntos");
-            if (player.BankedPoints > best)
+            summary.Append($" | Jugador {Key(player)}: {player.BankedPoints} puntos (+{player.PendingPoints} sin vender)");
+            int cmp = winner == null ? 1 : Compare(player, winner);
+            if (cmp > 0)
             {
-                best = player.BankedPoints;
-                bestCount = 1;
                 winner = player;
+                bestCount = 1;
             }
-            else if (player.BankedPoints == best)
+            else if (cmp == 0)
             {
                 bestCount++;
             }
         }
-        Debug.Log(summary.ToString());
+        Racoon.GameLog.Log(summary.ToString());
 
         if (bestCount > 1)
         {
-            Debug.Log("La partida ha terminado en empate.");
-            foreach (PlayerLoot player in players) player.ServerSendDrawResult();
+            Racoon.GameLog.Log("La partida ha terminado en empate.");
             ShowMatchResultClientRpc(0, true);
             return;
         }
 
-        Debug.Log($"Ganador: jugador {Key(winner)}");
-        foreach (PlayerLoot player in players) player.ServerSendMatchResult(player == winner);
+        Racoon.GameLog.Log($"Ganador: jugador {Key(winner)}");
 
-        // Avisamos a todos los clientes de quien ha ganado.
+        // Avisamos a todos los clientes de quién ha ganado.
         ShowMatchResultClientRpc(Key(winner), false);
+    }
+
+    // > 0 si a va por delante de b: primero lo vendido y, si empatan, lo que llevan sin vender.
+    static int Compare(PlayerLoot a, PlayerLoot b)
+    {
+        int banked = a.BankedPoints.CompareTo(b.BankedPoints);
+        return banked != 0 ? banked : a.PendingPoints.CompareTo(b.PendingPoints);
     }
 
     static ulong Key(PlayerLoot loot) =>
         loot.TryGetComponent(out PlayerController controller) ? controller.PlayerKey : loot.OwnerClientId;
 
+    // ============================================================
+    // RECTA FINAL
+    // ============================================================
+
+    [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
+    void SellWarningRpc()
+    {
+        GameEventAnnouncer.Announce(this, Loc.T("match.sellnow.title"), Loc.T("match.sellnow.subtitle"),
+            sellWarningAccent, sellWarningSkin);
+    }
+
+    void UpdateMusicRush()
+    {
+        float target = 1f;
+        if (IsSpawned && musicRushAt > 0f && matchRunning.Value && !matchFinished.Value && TimeRemaining <= musicRushAt)
+            target = musicRushPitch;
+
+        if (Mathf.Approximately(target, musicPitchApplied))
+            return;
+
+        SetMusicPitch(Mathf.MoveTowards(musicPitchApplied, target, Time.unscaledDeltaTime * 0.25f));
+    }
+
+    void SetMusicPitch(float pitch)
+    {
+        musicPitchApplied = pitch;
+        AudioManager audio = AudioManager.Current;
+        if (audio != null && audio.musicSource != null)
+            audio.musicSource.pitch = pitch;
+    }
 
     // ============================================================
     // MOSTRAR RESULTADO
     // ============================================================
 
     [ClientRpc]
-    void ShowMatchResultClientRpc(
-        ulong winnerClientId,
-        bool draw)
+    void ShowMatchResultClientRpc(ulong winnerClientId, bool draw)
     {
         if (MatchResultUI.Instance == null)
         {
-            Debug.LogWarning(
-                "MatchTimer: no se encontr� ning�n MatchResultUI."
-            );
-
+            Debug.LogWarning("MatchTimer: no se encontró ningún MatchResultUI.");
             return;
         }
 
@@ -254,28 +296,14 @@ public class MatchTimer : NetworkBehaviour
         MatchResultUI.Instance.ShowResult(winnerClientId, draw);
     }
 
-    void OnMatchFinishedChanged(
-        bool previous,
-        bool current)
+    void OnMatchFinishedChanged(bool previous, bool current)
     {
         if (!current)
             return;
 
+        SetMusicPitch(1f);
         MatchEnded?.Invoke();
 
         PlayerController.SetLocalInputEnabled(false);
-    }
-
-    public void ApplyCustomTimeReduction(
-        float secondsToSubtract)
-    {
-        if (!IsServer ||
-            !matchRunning.Value)
-        {
-            return;
-        }
-
-        matchEndTime.Value -=
-            secondsToSubtract;
     }
 }

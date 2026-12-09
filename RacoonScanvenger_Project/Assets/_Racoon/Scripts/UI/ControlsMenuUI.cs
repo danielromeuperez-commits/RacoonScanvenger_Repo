@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
@@ -8,7 +8,7 @@ public class ControlsMenuUI : MonoBehaviour
     [SerializeField] GameObject optionsPanel;
     [SerializeField] GameObject controlsPanel;
 
-    [Header("Navegaci�n")]
+    [Header("Navegación")]
     [SerializeField] Selectable firstKeyboardSelected;
     [SerializeField] Selectable firstControllerSelected;
     [SerializeField] Selectable controlsButtonInOptions;

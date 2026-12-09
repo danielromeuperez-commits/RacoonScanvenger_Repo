@@ -34,7 +34,7 @@ namespace Racoon.UI.Localization
                 if (Loc.Language == language) Refresh();
                 return;
             }
-            if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(23);
+            if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
             Loc.SetLanguage(language);
             Refresh();
         }

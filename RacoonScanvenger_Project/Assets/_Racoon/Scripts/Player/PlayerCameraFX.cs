@@ -194,6 +194,7 @@ namespace Racoon.Player
             if (controller == null) return;
             controller.onDash.AddListener(OnDash);
             controller.StateChanged += OnStateChanged;
+            controller.PunchConnected += OnPunchConnected;
         }
 
         void OnDisable()
@@ -202,6 +203,7 @@ namespace Racoon.Player
             {
                 controller.onDash.RemoveListener(OnDash);
                 controller.StateChanged -= OnStateChanged;
+                controller.PunchConnected -= OnPunchConnected;
             }
             foreach (var pair in hitListeners)
             {
@@ -257,7 +259,7 @@ namespace Racoon.Player
         {
             if (Time.unscaledTime < nextScan) return;
             nextScan = Time.unscaledTime + 0.5f;
-            foreach (PlayerController player in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+            foreach (PlayerController player in PlayerController.All)
             {
                 if (hitListeners.ContainsKey(player)) continue;
                 PlayerController victim = player;
@@ -273,30 +275,47 @@ namespace Racoon.Player
         {
             if (!IsLocal)
             {
-                if (victim == controller && IsLocalHuman && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(3);
+                if (victim == controller && IsLocalHuman && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.RacHit);
                 return;
             }
             if (victim == controller)
             {
-                AudioManager.Instance.PlaySFX(3);
+                AudioManager.Instance.PlaySFX(SfxId.RacHit);
                 Play(lightHit, 1f + comboStep * Mathf.Max(0, hitNumber - 1), MatchCameraFX.PlayerColor(attacker));
             }
             else if (attacker == controller)
             {
+                // Ya sonó/se vio al instante (OnPunchConnected): no se repite una ida y vuelta después.
+                if (Time.unscaledTime - lastPredictedConfirm < PredictedConfirmWindow) return;
                 Play(hitConfirm, 1f + 0.25f * Mathf.Max(0, hitNumber - 1));
             }
+        }
+
+        // Hit confirm predicho: el puñetazo propio ha tocado a alguien en esta máquina. Sin esperar al servidor (online
+        // eran 50-150 ms de retraso entre el golpe y la respuesta, y el golpe se sentía «blando»).
+        const float PredictedConfirmWindow = 0.5f;
+        float lastPredictedConfirm = float.NegativeInfinity;
+
+        void OnPunchConnected(PlayerController victim)
+        {
+            if (!IsLocalHuman) return;
+            lastPredictedConfirm = Time.unscaledTime;
+            // Sonido de impacto para quien golpea (la víctima, si es una persona en esta máquina, ya oye el suyo).
+            if ((victim == null || !victim.IsLocalHuman) && AudioManager.Instance != null)
+                AudioManager.Instance.PlaySFXRandomPitch(SfxId.RacHit, 0.92f, 1.08f);
+            if (IsLocal) Play(hitConfirm);
         }
 
         void OnHeavyHit(PlayerController victim, PlayerController attacker)
         {
             if (!IsLocal)
             {
-                if (victim == controller && IsLocalHuman && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(8);
+                if (victim == controller && IsLocalHuman && AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.RacSad);
                 return;
             }
             if (victim == controller)
             {
-                AudioManager.Instance.PlaySFX(8);
+                AudioManager.Instance.PlaySFX(SfxId.RacSad);
                 Play(heavyHit, 1f, MatchCameraFX.PlayerColor(attacker));
                 Play(heavyImpactFrame);
             }

@@ -53,13 +53,13 @@ public class ExtintorPickup : NetworkBehaviour
         if (!IsServer || consumed || player == null || !IsSpawned || player.IsCarryingMech)
             return;
 
+        // Con la bolsa llena no se coge: antes se lo colgaba sin sumar puntos (todo el lastre, ninguna recompensa).
+        if (player.TryGetComponent(out PlayerLoot fullCheck) && fullCheck.IsBagFull)
+            return;
+
         float distance = Vector3.Distance(transform.position, player.transform.position);
         if (distance > validationDistance)
             return;
-        if (IsOwner)
-        {
-            AudioManager.Instance.PlaySFX(16);
-        }
         consumed = true;
 
         // Sumar puntos y peso a la bolsa del jugador a través de PlayerLoot
@@ -79,10 +79,17 @@ public class ExtintorPickup : NetworkBehaviour
     [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
     private void ConsumeClientRpc(ulong playerObjectId)
     {
-        if (NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(playerObjectId, out NetworkObject playerObject) &&
-            playerObject.TryGetComponent(out PlayerMechCarry carry))
+        if (!NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(playerObjectId, out NetworkObject playerObject))
+            return;
+
+        // Sonido para quien lo coge (antes iba con IsOwner del extintor = siempre el host, cogiera quien lo cogiera).
+        if (playerObject.TryGetComponent(out PlayerController picker) && AudioManager.Instance != null)
         {
-            carry.AttachVisual(MechKind.Extintor, gameObject);
+            if (picker.IsLocalHuman) AudioManager.Instance.PlaySFX(SfxId.FireExtinguisher);
+            else AudioManager.Instance.PlaySFXAt(SfxId.FireExtinguisher, picker.transform.position, 0.6f);
         }
+
+        if (playerObject.TryGetComponent(out PlayerMechCarry carry))
+            carry.AttachVisual(MechKind.Extintor, gameObject);
     }
 }

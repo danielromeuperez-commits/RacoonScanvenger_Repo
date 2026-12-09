@@ -1,4 +1,4 @@
-﻿using Racoon.Cameras;
+using Racoon.Cameras;
 using Racoon.Items;
 using System;
 using System.Security.Cryptography;
@@ -9,6 +9,9 @@ using UnityEngine.Events;
 
 namespace Racoon.Player
 {
+    /// <summary>Qué ha pasado en el frame activo de un puñetazo (lo usa la vibración).</summary>
+    public enum PunchOutcome { Whiff, Hit, Dodged, Banana, Dummy }
+
     /// <summary>
     /// Controlador del jugador en red (Netcode for GameObjects, Client-Server).
     ///
@@ -113,6 +116,13 @@ namespace Racoon.Player
         [SerializeField] float chargedKnockbackMultiplier = 1f;
         [Tooltip("Estamina extra (fracción de la máxima) del golpe cargado, sumada a Punch Stamina Cost.")]
         [SerializeField, Range(0f, 1f)] float chargedPunchExtraStaminaCost = 0.15f;
+        [Tooltip("Primer nivel de carga: segundos manteniendo (contando el umbral) para un golpe más fuerte que el normal " +
+                 "sin llegar al cargado. 0 = sin nivel intermedio.")]
+        [SerializeField, Min(0f)] float chargeTimeLevel1 = 1f;
+        [Tooltip("Multiplicador del knockback del golpe de nivel 1.")]
+        [SerializeField, Min(1f)] float level1KnockbackMultiplier = 1.4f;
+        [Tooltip("Golpes del combo que cuenta el de nivel 1 (2 = vale por dos para el derribo).")]
+        [SerializeField, Range(1, 3)] int level1ComboHits = 2;
 
         [Header("Usar objeto (botón propio: clic derecho / RB)")]
         [Tooltip("Segundos manteniendo el botón de objeto para pasar a apuntar a mano. Un toque más corto lanza con autoapuntado.")]
@@ -243,6 +253,35 @@ namespace Racoon.Player
         [SerializeField] float itemRecoveryJumpVelocity = 3f;
         [Tooltip("Tras levantarse, Dash no hace dash hasta pasar estos segundos sin pulsarlo: si sigue machacando, no sale ninguno.")]
         [SerializeField, Min(0f)] float recoveryDashLock = 0.4f;
+        [Tooltip("Segundos tras levantarse en los que otro objeto (plátano, palomitas) no le vuelve a tumbar. " +
+                 "Mientras está tirado tampoco. Evita quedarse encadenado en una alfombra de plátanos.")]
+        [SerializeField, Min(0f)] float itemRecoveryStunImmunity = 1.5f;
+        [Tooltip("I-frames contra golpes al levantarse del plátano (como los del derribo; se gastan al atacar o hacer dash).")]
+        [SerializeField, Min(0f)] float itemRecoveryInvulnerability = 0.5f;
+
+        [Header("Respuesta del control")]
+        [Tooltip("Segundos que se guarda una pulsación (golpe, dash, interactuar, objeto) que llega mientras otra " +
+                 "acción o un cooldown la impiden: sale en cuanto se pueda. 0 = sin buffer.")]
+        [SerializeField, Min(0f)] float inputBufferTime = 0.15f;
+        [Tooltip("Se puede cancelar el final del puñetazo (tras su frame activo) con un dash.")]
+        [SerializeField] bool dashCancelsPunchRecovery = true;
+        [Tooltip("Con la bolsa llena se puede hacer dash (más corto, según Full Bag Dash Multiplier). Si no, el botón " +
+                 "solo vibra.")]
+        [SerializeField] bool allowDashWithFullBag = true;
+        [Tooltip("Volumen de los golpes y dashes de los rivales (suenan en 3D, desde donde están).")]
+        [SerializeField, Range(0f, 1f)] float remoteActionVolume = 0.7f;
+        [Tooltip("SFX (solo el dueño) cuando una acción no sale por falta de estamina. Vacío = solo vibración y aviso.")]
+        [SerializeField] Racoon.Feedback.SfxCue refusedSfx = new();
+        [Tooltip("SFX (solo el dueño) al completar la carga del golpe: «ya está listo».")]
+        [SerializeField] Racoon.Feedback.SfxCue chargeReadySfx = new();
+        [Tooltip("SFX (solo el dueño) al llegar al primer nivel de carga del golpe.")]
+        [SerializeField] Racoon.Feedback.SfxCue chargeLevel1Sfx = new();
+
+        [Header("Esquiva perfecta")]
+        [Tooltip("Estamina (fracción de la máxima) que se recupera al esquivar un puñetazo con el dash.")]
+        [SerializeField, Range(0f, 1f)] float perfectDodgeStaminaRefund = 0.2f;
+        [Tooltip("SFX (solo el dueño) de la esquiva perfecta: «fiuu» rápido.")]
+        [SerializeField] Racoon.Feedback.SfxCue perfectDodgeSfx = new();
 
         [Header("Resbalón (plátano)")]
         [Tooltip("Parte de la velocidad que llevaba que conserva al resbalar (1 = toda, >1 sale disparado).")]
@@ -292,10 +331,14 @@ namespace Racoon.Player
             public bool ChargingPunch;
             // El último puñetazo (State == Punch) es cargado: SwingVFX lo pinta naranja.
             public bool ChargedPunch;
+            // Tirado por un objeto o recién levantado: los objetos que tumban (plátano, palomitas) no le afectan.
+            // Separado de Invulnerable para que el dash NO esquive los plátanos (eso sigue como estaba).
+            public bool StunImmune;
 
             public bool Equals(NetState other) =>
                 State == other.State && ActionSequence == other.ActionSequence && Invulnerable == other.Invulnerable &&
-                ChargingPunch == other.ChargingPunch && ChargedPunch == other.ChargedPunch;
+                ChargingPunch == other.ChargingPunch && ChargedPunch == other.ChargedPunch &&
+                StunImmune == other.StunImmune;
         }
 
         // El dueño escribe, todos leen.
@@ -324,19 +367,60 @@ namespace Racoon.Player
         /// <summary>Todos los jugadores que mueve esta máquina (personas e IA). En online, solo el propio.</summary>
         public static System.Collections.Generic.IReadOnlyList<PlayerController> LocalPlayers => localPlayers;
 
+        static readonly System.Collections.Generic.List<PlayerController> allPlayers = new();
+        /// <summary>Todos los jugadores spawneados (de esta máquina y de las demás). Evita FindObjectsByType cada frame.</summary>
+        public static System.Collections.Generic.IReadOnlyList<PlayerController> All => allPlayers;
+
+        // Collider de golpe (hitCollider) → jugador, para no recorrer todos los NetworkObjects en cada puñetazo.
+        static readonly System.Collections.Generic.Dictionary<Collider, PlayerController> hitColliderOwners = new();
+
+        // Control de los jugadores de esta máquina: lo que pide la partida (cuenta atrás, final...) y la pausa, por separado.
+        // Así, al despausar vuelve justo lo que tocaba (antes despausar en la cuenta atrás o en el final devolvía el control).
+        static bool localInputWanted = true;
+        static bool localInputPaused;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetLocalStatics()
         {
             Local = null;
             localPlayers.Clear();
+            allPlayers.Clear();
+            hitColliderOwners.Clear();
+            localInputWanted = true;
+            localInputPaused = false;
         }
 
-        /// <summary>Congela o devuelve el control a todos los jugadores de esta máquina (cuenta atrás, pausa, final).</summary>
+        /// <summary>Congela o devuelve el control a todos los jugadores de esta máquina (cuenta atrás, final).</summary>
         public static void SetLocalInputEnabled(bool enabled)
         {
+            localInputWanted = enabled;
+            ApplyLocalInput();
+        }
+
+        /// <summary>Pausa: quita el control sin olvidar si la partida lo daba. Al quitar la pausa vuelve lo que tocaba.</summary>
+        public static void SetLocalInputPaused(bool paused)
+        {
+            localInputPaused = paused;
+            ApplyLocalInput();
+        }
+
+        public static bool LocalInputPaused => localInputPaused;
+
+        static void ApplyLocalInput()
+        {
+            bool enabled = localInputWanted && !localInputPaused;
             foreach (PlayerController player in localPlayers)
                 if (player != null && player.input != null) player.input.SetInputEnabled(enabled);
         }
+
+        /// <summary>Está escondido dentro de una ventilación (replicado: vale en todas las máquinas).</summary>
+        public bool IsHiddenInVent => ventilation != null && ventilation.IsInsideVentSynced;
+
+        /// <summary>
+        /// Se puede apuntar / dirigir algo contra este jugador: está en la partida, no es invisible (Antifas) y no está
+        /// escondido en una ventilación.
+        /// </summary>
+        public bool IsTargetable => IsSpawned && !IsHiddenInVent && !AntifasCloak.IsCloaked(this);
 
         // ---- Partidas locales (un solo equipo con varios jugadores) ----
 
@@ -440,10 +524,30 @@ namespace Racoon.Player
         public event Action<PlayerState> ActionStarted;
         /// <summary>Choque contra una pared corriendo (rebote). Solo en el cliente dueño.</summary>
         public event Action Bumped;
+        /// <summary>Solo dueño. Ha intentado correr/dash/golpear sin estamina suficiente (la barra puede avisar).</summary>
+        public event Action StaminaRefused;
+        /// <summary>
+        /// Solo dueño, al instante: su puñetazo ha encontrado a un rival (antes de que el servidor lo confirme). Para el
+        /// hit confirm sin esperar a la red. Parámetro: la víctima.
+        /// </summary>
+        public event Action<PlayerController> PunchConnected;
+        /// <summary>Solo dueño. La carga del golpe ha llegado al máximo (al soltar saldrá cargado).</summary>
+        public event Action PunchChargeReady;
+        /// <summary>Solo dueño, en el frame activo del puñetazo: qué ha pasado (al aire, golpe, esquivado...).</summary>
+        public event Action<PunchOutcome> PunchResolved;
+        /// <summary>Solo dueño. Ha esquivado el puñetazo de un rival (estaba en i-frames del dash).</summary>
+        public event Action DodgedPunch;
+        /// <summary>Solo dueño. Un objeto le ha tumbado (true = resbalón de plátano).</summary>
+        public event Action<bool> ItemStunned;
 
         public PlayerState State => netState.Value.State;
         /// <summary>Está en invincibility-frames. Replicado: válido en todos los clientes y en el servidor.</summary>
         public bool IsInvulnerable => netState.Value.Invulnerable;
+        /// <summary>
+        /// Tirado por un objeto o recién levantado: no le tumba otro objeto (plátano, palomitas). Replicado: válido en
+        /// el servidor, que lo mira antes de gastar el plátano o soltarle loot.
+        /// </summary>
+        public bool IsStunImmune => netState.Value.StunImmune;
         public float DashDuration => dashDuration;
 
         // ---- Levantarse machacando Dash (para el indicador del HUD; solo tiene sentido en el dueño) ----
@@ -486,7 +590,7 @@ namespace Racoon.Player
         public bool EnergyDrinkVisible => energyDrinkVisible.Value;
         /// <summary>Segundos que le quedan a la bebida energética, válido en todos los equipos.</summary>
         public float EnergyDrinkRemaining => energyDrinkVisible.Value
-            ? Mathf.Max(0f, (float)(energyDrinkEndTime.Value - NetworkManager.ServerTime.Time))
+            ? Mathf.Max(0f, (float)(energyDrinkEndTime.Value - Racoon.GameClock.Now))
             : 0f;
         /// <summary>Solo tiene sentido en el dueño.</summary>
         public bool IsExhausted => exhausted;
@@ -520,11 +624,11 @@ namespace Racoon.Player
         readonly NetworkVariable<double> controlsInvertedEndTime = new(0);
 
         /// <summary>Segundos que le quedan al chile (invulnerable). Todas las máquinas.</summary>
-        public float ChiliRemaining => IsSpawned ? Mathf.Max(0f, (float)(chiliEndTime.Value - NetworkManager.ServerTime.Time)) : 0f;
+        public float ChiliRemaining => IsSpawned ? Mathf.Max(0f, (float)(chiliEndTime.Value - Racoon.GameClock.Now)) : 0f;
         public bool IsChiliActive => ChiliRemaining > 0f;
         /// <summary>Segundos que le quedan con los controles invertidos (hongo). Todas las máquinas.</summary>
         public float ControlsInvertedRemaining =>
-            IsSpawned ? Mathf.Max(0f, (float)(controlsInvertedEndTime.Value - NetworkManager.ServerTime.Time)) : 0f;
+            IsSpawned ? Mathf.Max(0f, (float)(controlsInvertedEndTime.Value - Racoon.GameClock.Now)) : 0f;
 
         /// <summary>Solo servidor.</summary>
         public void ServerSetCarriedMech(MechKind kind)
@@ -565,6 +669,7 @@ namespace Racoon.Player
         PlayerInputHandler input;
         PlayerInventory inventory;
         PlayerLoot playerLoot;
+        VentilationPlayer ventilation;
         NetworkTransform networkTransform;
         Transform cameraTransform;
 
@@ -620,8 +725,25 @@ namespace Racoon.Player
         float punchChargeTimer;
         // El puñetazo en curso salió cargado; lo usa OwnerCheckPunchHit.
         bool releasedPunchCharged;
+        // Nivel del puñetazo soltado: 0 normal, 1 medio cargado, 2 cargado (derriba).
+        byte releasedPunchLevel;
+        bool chargeLevel1Notified;
         // Tras levantarse machacando Dash, las pulsaciones que sobran no hacen dash (cada una lo reinicia).
         float recoveryDashLockTimer;
+
+        // Canales de audio propios (AudioManager.PlayChannel): se pueden cortar sin parar el resto de SFX.
+        string chargeSfxChannel, dizzySfxChannel;
+        bool chargeSfxStarted;
+        bool chargeReadyNotified;
+
+        // Inmunidad a objetos que tumban tras levantarse (dueño).
+        float stunImmunityTimer;
+
+        // Buffer de input (dueño): la última pulsación que no pudo salir y hasta cuándo se intenta.
+        enum BufferedAction : byte { None, Punch, Dash, Interact, UseItem }
+        BufferedAction bufferedAction;
+        float bufferedActionTimer;
+        float lastStaminaRefusedTime = float.NegativeInfinity;
 
         [Header("Extintor")]
         private bool extintorActive;
@@ -672,7 +794,12 @@ namespace Racoon.Player
             input = GetComponent<PlayerInputHandler>();
             inventory = GetComponent<PlayerInventory>();
             playerLoot = GetComponent<PlayerLoot>();
+            ventilation = GetComponent<VentilationPlayer>();
             networkTransform = GetComponent<NetworkTransform>();
+            // Número del combo («1/3», «2/3») encima de quien recibe golpes ligeros.
+            if (!TryGetComponent(out Racoon.VFX.HitComboPopup _)) gameObject.AddComponent<Racoon.VFX.HitComboPopup>();
+            chargeSfxChannel = "PunchCharge" + GetInstanceID();
+            dizzySfxChannel = "Dizzy" + GetInstanceID();
         }
 
         // ---------------- Ciclo de vida de red ----------------
@@ -687,8 +814,10 @@ namespace Racoon.Player
             if (!TryGetComponent(out NetworkRigidbody networkRigidbody) || !networkRigidbody.UseRigidBodyForMotion)
                 Debug.LogWarning("Falta NetworkRigidbody con 'Use Rigid Body For Motion' activado.", this);
 
-            input.SetInputEnabled(IsOwner);
+            input.SetInputEnabled(IsOwner && !localInputPaused);
             if (IsOwner && !localPlayers.Contains(this)) localPlayers.Add(this);
+            if (!allPlayers.Contains(this)) allPlayers.Add(this);
+            if (hitCollider != null) hitColliderOwners[hitCollider] = this;
             AnySpawned?.Invoke(this);
             if (!IsOwner) return;
 
@@ -701,6 +830,7 @@ namespace Racoon.Player
             input.UsePressed += OnUsePressed;
             input.UseItemPressed += OnUseItemPressed;
             input.DashPressed += OnDashPressed;
+            input.InputReset += OnInputReset;
             if (!isAI) LocalPlayerSpawned?.Invoke(this);
         }
 
@@ -710,6 +840,9 @@ namespace Racoon.Player
             TargetGroupRegistry.Unregister(transform);
             input.SetInputEnabled(false);
             localPlayers.Remove(this);
+            allPlayers.Remove(this);
+            if (hitCollider != null && hitColliderOwners.TryGetValue(hitCollider, out PlayerController owner) && owner == this)
+                hitColliderOwners.Remove(hitCollider);
 
             if (!IsOwner) return;
             input.InteractPressed -= OnInteractPressed;
@@ -717,7 +850,13 @@ namespace Racoon.Player
             input.UsePressed -= OnUsePressed;
             input.UseItemPressed -= OnUseItemPressed;
             input.DashPressed -= OnDashPressed;
+            input.InputReset -= OnInputReset;
             if (Local == this) Local = null;
+            if (AudioManager.Current != null)
+            {
+                AudioManager.Current.StopChannel(chargeSfxChannel);
+                AudioManager.Current.StopChannel(dizzySfxChannel);
+            }
         }
 
         void OnNetStateChanged(NetState previous, NetState current)
@@ -725,7 +864,12 @@ namespace Racoon.Player
             if (previous.State != current.State)
                 StateChanged?.Invoke(previous.State, current.State);
             if (previous.ActionSequence != current.ActionSequence && current.State.IsAction())
+            {
                 ActionStarted?.Invoke(current.State);
+                // El «fiuu» del puñetazo de un rival, desde donde está (el dueño ya lo oye en ReleasePunch).
+                if (!IsOwner && current.State == PlayerState.Punch && AudioManager.Instance != null)
+                    AudioManager.Instance.PlaySFXAt(SfxId.PunchHit, transform.position, remoteActionVolume);
+            }
             if (previous.ChargingPunch != current.ChargingPunch)
                 ChargingPunchChanged?.Invoke(current.ChargingPunch);
         }
@@ -735,18 +879,32 @@ namespace Racoon.Player
         void Update()
         {
             if (!IsSpawned || !IsOwner) return;
+            float dt = Time.deltaTime;
+
+            // Los efectos con duración (chile, bebida, hongo, cooldowns, i-frames) corren SIEMPRE, también dentro de
+            // una ventilación o propulsado por el extintor: si no, se congelaban y se desincronizaban con el servidor
+            // (p. ej. el chile seguía dando invulnerabilidad cuando el servidor ya lo daba por acabado).
+            TickStatusTimers(dt);
+
             if (extintorActive)
             {
-                extintorTimer -= Time.deltaTime;
+                extintorTimer -= dt;
 
                 desiredVelocity = Vector3.zero;
                 moveVelocity = Vector3.zero;
                 knockbackVelocity = Vector3.zero;
 
+                // El stick dirige la propulsión (FixedUpdate gira extintorDirection hacia aquí).
+                Vector2 steer = MoveInput;
+                desiredDirection = steer.sqrMagnitude > moveDeadzone * moveDeadzone
+                    ? GetCameraRelativeDirection(steer)
+                    : Vector3.zero;
+
                 if (extintorTimer <= 0f)
                 {
                     extintorTimer = 0f;
                     extintorActive = false;
+                    desiredDirection = Vector3.zero;
 
                     body.linearVelocity = new Vector3(
                         0f,
@@ -755,13 +913,15 @@ namespace Racoon.Player
                     );
                 }
             }
-            float dt = Time.deltaTime;
 
-            if (extintorActive) return; // Si el extintor está activo, ignoramos todo el input y la lógica de juego habitual
-
-            if (ventilationLocked)
+            // Extintor o ventilación: sin el input y la lógica de juego habituales, pero los tiempos siguen corriendo.
+            if (extintorActive || ventilationLocked)
             {
                 if (actionTimer > 0f) actionTimer -= dt;
+                UpdateStamina(false, dt);
+                UpdateInvulnerability();
+                if (extintorActive) return;
+
                 desiredVelocity = Vector3.zero;
                 desiredDirection = Vector3.zero;
                 moveVelocity = Vector3.zero;
@@ -784,7 +944,8 @@ namespace Racoon.Player
                 !chargingPunch &&
                 !aimingItem &&
                 !aimingTarget &&
-                interactRepeatTimer <= 0f)
+                interactRepeatTimer <= 0f &&
+                HasRepeatableTargetNearby())
             {
                 AssistInteract();
                 StartAction(PlayerState.Interact, interactDuration * ActionTimeScale);
@@ -795,24 +956,6 @@ namespace Racoon.Player
             // Control del temporizador de acción limpio
             if (actionTimer > 0f) actionTimer -= dt;
 
-            if (aimAssistTimer > 0f) aimAssistTimer -= dt;
-            if (dashCooldownTimer > 0f) dashCooldownTimer -= dt;
-            if (infiniteDashTimer > 0f)
-            {
-                infiniteDashTimer -= dt;
-
-                if (infiniteDashTimer <= 0f)
-                {
-                    infiniteDashTimer = 0f;
-                    infiniteDashActive = false;
-                    energyDrinkVisible.Value = false;
-                }
-            }
-            if (punchCooldownTimer > 0f) punchCooldownTimer -= dt;
-            if (chiliTimer > 0f) chiliTimer -= dt;
-            if (invertedTimer > 0f) invertedTimer -= dt;
-            if (recoveryDashLockTimer > 0f) recoveryDashLockTimer -= dt;
-            if (recoveryInvulnerabilityTimer > 0f) recoveryInvulnerabilityTimer -= dt;
             UpdateItemRecovery(dt);
             // Al recuperar el control tras un golpe empiezan sus i-frames de recuperación.
             if (pendingRecoveryInvulnerability > 0f && !IsInAction)
@@ -825,6 +968,7 @@ namespace Racoon.Player
                 punchHitTimer -= dt;
                 if (punchHitTimer < 0f) OwnerCheckPunchHit();
             }
+            UpdateInputBuffer(dt);
             UpdatePunchCharge(dt);
             UpdateItemAim(dt);
 
@@ -878,6 +1022,29 @@ namespace Racoon.Player
 
             if (!IsInAction && !itemRecoveryRequired)
                 SetLocomotionState(!hasMoveInput ? PlayerState.Idle : isRunning ? PlayerState.Run : PlayerState.Walk);
+        }
+
+        void TickStatusTimers(float dt)
+        {
+            if (aimAssistTimer > 0f) aimAssistTimer -= dt;
+            if (dashCooldownTimer > 0f) dashCooldownTimer -= dt;
+            if (infiniteDashTimer > 0f)
+            {
+                infiniteDashTimer -= dt;
+
+                if (infiniteDashTimer <= 0f)
+                {
+                    infiniteDashTimer = 0f;
+                    infiniteDashActive = false;
+                    energyDrinkVisible.Value = false;
+                }
+            }
+            if (punchCooldownTimer > 0f) punchCooldownTimer -= dt;
+            if (chiliTimer > 0f) chiliTimer -= dt;
+            if (invertedTimer > 0f) invertedTimer -= dt;
+            if (recoveryDashLockTimer > 0f) recoveryDashLockTimer -= dt;
+            if (recoveryInvulnerabilityTimer > 0f) recoveryInvulnerabilityTimer -= dt;
+            if (stunImmunityTimer > 0f) stunImmunityTimer -= dt;
         }
 
         void UpdateStamina(bool isRunning, float dt)
@@ -975,14 +1142,15 @@ namespace Racoon.Player
             SetLocomotionState(PlayerState.Idle);
             // Las pulsaciones que sobran al levantarse no deben convertirse en un dash.
             recoveryDashLockTimer = recoveryDashLock;
+            // Un respiro al levantarse: ni otro objeto le tumba ni le pueden rematar de inmediato.
+            stunImmunityTimer = itemRecoveryStunImmunity;
+            recoveryInvulnerabilityTimer = Mathf.Max(recoveryInvulnerabilityTimer, itemRecoveryInvulnerability);
+            UpdateInvulnerability();
             ItemRecoveryFinished?.Invoke();
 
             // Parar el sonido del plátano/mareo en el momento exacto en que te levantas con éxito
-            if (IsLocalHuman && AudioManager.Instance != null && AudioManager.Instance.sfxSource != null)
-            {
-                AudioManager.Instance.sfxSource.Stop();
-                AudioManager.Instance.sfxSource.clip = null;
-            }
+            // (solo su canal: el resto de SFX que estén sonando siguen).
+            if (AudioManager.Current != null) AudioManager.Current.StopChannel(dizzySfxChannel);
         }
 
         // ---------------- Golpe cargado ----------------
@@ -997,14 +1165,39 @@ namespace Racoon.Player
                 CancelPunchCharge();
                 return;
             }
-            if (IsLocalHuman && AudioManager.Instance != null)
-            {
-                AudioManager.Instance.PlaySFX(26);
-            }
-
             punchChargeTimer += dt;
+            // Primer nivel: aviso más suave (sonido y texto) de que ya pega más fuerte.
+            if (!chargeLevel1Notified && chargeTimeLevel1 > chargeThreshold && chargeTimeLevel1 < punchChargeTime &&
+                punchChargeTimer >= chargeTimeLevel1)
+            {
+                chargeLevel1Notified = true;
+                if (IsLocalHuman)
+                {
+                    chargeLevel1Sfx.Play2D();
+                    Racoon.VFX.WorldPopupText.Spawn(transform.position + Vector3.up * 2.2f,
+                        Racoon.UI.Localization.Loc.T("hud.charge1"), new Color(1f, 0.8f, 0.35f), 0.8f, 0.5f, 0.5f, transform);
+                }
+            }
+            // Carga completa: aviso claro (sonido + pulso de vibración) para soltar en el momento justo.
+            if (!chargeReadyNotified && punchChargeTimer >= punchChargeTime)
+            {
+                chargeReadyNotified = true;
+                PunchChargeReady?.Invoke();
+                // La vibración la pone PlayerHaptics (clic doble + gatillo L2), a la vez que este sonido.
+                if (IsLocalHuman) chargeReadySfx.Play2D();
+            }
             // Solo se replica al pasar el toque: así un puñetazo rápido no enciende el VFX de carga en los demás.
-            if (punchChargeTimer >= chargeThreshold) SetChargingPunchReplicated(true);
+            if (punchChargeTimer >= chargeThreshold)
+            {
+                SetChargingPunchReplicated(true);
+                // Sonido de carga: una vez al empezar a cargar de verdad (antes se lanzaba un PlayOneShot por frame y
+                // se apilaban decenas). Va en su canal para poder cortarlo al soltar o al perder la carga.
+                if (!chargeSfxStarted && IsLocalHuman && AudioManager.Instance != null)
+                {
+                    chargeSfxStarted = true;
+                    AudioManager.Instance.PlayChannel(chargeSfxChannel, SfxId.RacMad);
+                }
+            }
             if (!input.UseHeld) ReleasePunch();
         }
 
@@ -1020,21 +1213,41 @@ namespace Racoon.Player
         {
             chargingPunch = false;
             punchChargeTimer = 0f;
+            chargeReadyNotified = false;
+            chargeLevel1Notified = false;
             SetChargingPunchReplicated(false);
-            if (IsLocalHuman && AudioManager.Instance != null && AudioManager.Instance.sfxSource != null)
+            // Solo el canal de la carga: antes era sfxSource.Stop(), que cortaba TODOS los SFX del juego
+            // (el mareo del plátano, el despertador, otros jugadores...) en cada puñetazo o golpe recibido.
+            if (chargeSfxStarted && AudioManager.Current != null) AudioManager.Current.StopChannel(chargeSfxChannel);
+            chargeSfxStarted = false;
+        }
+
+        // El input se ha soltado de golpe sin que el jugador soltara nada (pausa, cuenta atrás, final de partida,
+        // mando desconectado, cambio de dispositivo): se cancela la carga y el apuntado SIN golpear ni lanzar.
+        void OnInputReset()
+        {
+            ClearInputBuffer();
+            if (chargingPunch) CancelPunchCharge();
+            if (aimingItem || aimingTarget)
             {
-                AudioManager.Instance.sfxSource.Stop();
+                aimingItem = false;
+                aimingTarget = false;
+                ClearAimMagnet();
             }
         }
 
         void ReleasePunch()
         {
             // Todo o nada: con la carga completa es un golpe fuerte (naranja); antes, un puñetazo normal.
+            // Tres niveles: normal, medio (más empuje y vale por más golpes del combo) y cargado (derriba).
             bool charged = punchChargeTimer >= punchChargeTime;
+            bool level1 = !charged && chargeTimeLevel1 > chargeThreshold && punchChargeTimer >= chargeTimeLevel1;
+            releasedPunchLevel = (byte)(charged ? 2 : level1 ? 1 : 0);
             CancelPunchCharge();
 
-            // Se cobra al soltar: el normal más el extra si va cargado (puede dejarle agotado).
-            SpendStamina((punchStaminaCost + (charged ? chargedPunchExtraStaminaCost : 0f)) * maxStamina);
+            // Se cobra al soltar: el normal más el extra si va cargado (la mitad en el nivel medio).
+            float extra = charged ? chargedPunchExtraStaminaCost : level1 ? chargedPunchExtraStaminaCost * 0.5f : 0f;
+            SpendStamina((punchStaminaCost + extra) * maxStamina);
 
             CancelRecoveryInvulnerability();
             AssistPunch();
@@ -1042,7 +1255,12 @@ namespace Racoon.Player
             StartAction(PlayerState.Punch, punchDuration, charged);
             punchHitTimer = punchHitDelay;
             punchCooldownTimer = punchDuration + punchCooldown;
-            AudioManager.Instance.PlaySFX(19);
+            // La persona que golpea lo oye en 2D; un bot (dueño el host), desde donde está.
+            if (AudioManager.Instance != null)
+            {
+                if (IsLocalHuman) AudioManager.Instance.PlaySFX(SfxId.PunchHit);
+                else AudioManager.Instance.PlaySFXAt(SfxId.PunchHit, transform.position, remoteActionVolume);
+            }
         }
 
         // ---------------- Usar objeto (apuntar mientras se mantiene, usar al soltar) ----------------
@@ -1180,7 +1398,7 @@ namespace Racoon.Player
 
             if (aimAssistRadius > 0f && aimAssistStrength > 0f)
             {
-                foreach (PlayerController other in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+                foreach (PlayerController other in allPlayers)
                 {
                     if (!IsAimAssistCandidate(other)) continue;
                     Vector3 point = PredictAimPoint(item, other);
@@ -1228,8 +1446,9 @@ namespace Racoon.Player
 
         bool IsAimAssistCandidate(PlayerController other)
         {
-            // A un rival invisible (Antifas) no se le ayuda a apuntar; tampoco fuera del alcance (con un poco de margen).
-            if (other == null || other == this || !other.IsSpawned || AntifasCloak.IsCloaked(other)) return false;
+            // A un rival invisible (Antifas) o escondido en una ventilación no se le ayuda a apuntar; tampoco fuera del
+            // alcance (con un poco de margen).
+            if (other == null || other == this || !other.IsTargetable) return false;
             float reach = aimTargetRange + aimAssistRadius;
             return Vector3.ProjectOnPlane(other.transform.position - transform.position, Vector3.up).sqrMagnitude <= reach * reach;
         }
@@ -1242,9 +1461,9 @@ namespace Racoon.Player
             Vector3 forward = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
             float bestAngle = aimAssistStartAngle;
 
-            foreach (PlayerController other in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+            foreach (PlayerController other in allPlayers)
             {
-                if (other == this || !other.IsSpawned || AntifasCloak.IsCloaked(other)) continue;
+                if (other == null || other == this || !other.IsTargetable) continue;
                 Vector3 offset = Vector3.ProjectOnPlane(other.transform.position - transform.position, Vector3.up);
                 if (offset.sqrMagnitude > aimTargetRange * aimTargetRange || offset.sqrMagnitude < 0.01f) continue;
                 float angle = Vector3.Angle(forward, offset);
@@ -1280,10 +1499,10 @@ namespace Racoon.Player
             float best = range * range;
             PlayerController victim = null;
 
-            foreach (PlayerController other in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+            foreach (PlayerController other in allPlayers)
             {
-                // A un rival invisible (Antifas) no se le autoapunta.
-                if (other == this || !other.IsSpawned || AntifasCloak.IsCloaked(other)) continue;
+                // A un rival invisible (Antifas) o escondido en una ventilación no se le autoapunta.
+                if (other == null || other == this || !other.IsTargetable) continue;
                 Vector3 offset = Vector3.ProjectOnPlane(other.transform.position - transform.position, Vector3.up);
                 float sqr = offset.sqrMagnitude;
                 if (sqr > best) continue;
@@ -1315,13 +1534,24 @@ namespace Racoon.Player
         {
             // Derribado (o stun configurado como invulnerable) y al levantarse.
             // El chile también: nada le hace daño mientras dura.
-            bool invulnerable = (IsStunned && stunInvulnerable) || recoveryInvulnerabilityTimer > 0f || chiliTimer > 0f;
+            // Tirado por un objeto (plátano, palomitas) tampoco se le puede rematar: antes se le podía hacer el combo
+            // entero en el suelo (derribo y loot incluidos) y el estado se mezclaba con HitStun.
+            bool invulnerable = (IsStunned && stunInvulnerable) || itemRecoveryRequired ||
+                                recoveryInvulnerabilityTimer > 0f || chiliTimer > 0f;
             if (!invulnerable && IsDashing && invincibilityDuration > 0f)
             {
                 float elapsed = dashDuration - actionTimer;
                 invulnerable = elapsed >= invincibilityStart && elapsed < invincibilityStart + invincibilityDuration;
             }
             SetInvulnerable(invulnerable);
+
+            bool stunImmune = itemRecoveryRequired || stunImmunityTimer > 0f;
+            NetState value = netState.Value;
+            if (value.StunImmune != stunImmune)
+            {
+                value.StunImmune = stunImmune;
+                netState.Value = value;
+            }
         }
 
         // Atacar o hacer dash al levantarse gasta los i-frames de recuperación: no se puede
@@ -1352,7 +1582,9 @@ namespace Racoon.Player
 
                 if (inputDir.sqrMagnitude > 0.01f)
                 {
-                    extintorDirection = Vector3.Slerp(extintorDirection, inputDir.normalized, 3f * Time.fixedDeltaTime);
+                    // Gira hacia el stick a extintorTurnSpeed grados/s (curvas, no giros en seco).
+                    extintorDirection = Vector3.RotateTowards(extintorDirection, inputDir.normalized,
+                        extintorTurnSpeed * Mathf.Deg2Rad * Time.fixedDeltaTime, 0f);
                     extintorDirection.y = 0f;
                     extintorDirection.Normalize();
                 }
@@ -1446,6 +1678,8 @@ namespace Racoon.Player
                 // Cuanto más rápido va, más le cuesta girar el cuerpo (y con la bolsa llena, más).
                 float turnRate = Mathf.Lerp(bodyTurnRate.x, bodyTurnRate.y, SpeedBlend(moveVelocity.magnitude)) *
                                  WeightLerp(fullBagAccelerationMultiplier);
+                // Autoapuntado: giro muy rápido pero visible hacia el objetivo (antes era un salto instantáneo).
+                if (aimAssistTimer > 0f) turnRate = Mathf.Max(turnRate, AimAssistTurnRate);
                 body.MoveRotation(
                     IsDashing
                         ? targetRotation
@@ -1545,7 +1779,12 @@ namespace Racoon.Player
             comboHits = 0;
             slipTimer = 0f;
             aimingItem = false;
+            aimingTarget = false;
+            aimMagnetTarget = null;
+            aimAssistTimer = 0f;
+            punchHitTimer = -1f;
             CancelPunchCharge();
+            ClearInputBuffer();
         }
 
         public void RequestExtintorPickup(ExtintorPickup pickup)
@@ -1664,6 +1903,8 @@ namespace Racoon.Player
                 return;
 
             extintorDirection = reflected.normalized;
+            // Rebote contra la pared con el extintor: se siente igual que el choque corriendo.
+            Bumped?.Invoke();
 
             // 3. CORRECCIÓN DE ATASCOS: Despegar ligeramente al jugador de la pared
             transform.position += contact.normal * 0.1f;
@@ -1714,19 +1955,72 @@ namespace Racoon.Player
 
         // ---------------- Input (solo dueño) ----------------
 
+        // ---- Buffer de input ----
+        // Cada botón tiene un TryX que devuelve true si la pulsación «se ha gastado» (ha hecho algo, o no debe
+        // repetirse: ruleta, sin estamina...) y false si ahora no puede por algo pasajero (otra acción, cooldown).
+        // Lo que no sale se guarda inputBufferTime segundos y se reintenta cada frame: pulsar justo antes de que acabe
+        // un golpe o un dash ya no se pierde.
+
+        void BufferAction(BufferedAction action)
+        {
+            if (inputBufferTime <= 0f) return;
+            bufferedAction = action;
+            bufferedActionTimer = inputBufferTime;
+        }
+
+        void ClearInputBuffer() => bufferedAction = BufferedAction.None;
+
+        void UpdateInputBuffer(float dt)
+        {
+            if (bufferedAction == BufferedAction.None) return;
+            bufferedActionTimer -= dt;
+            if (bufferedActionTimer < 0f)
+            {
+                ClearInputBuffer();
+                return;
+            }
+
+            BufferedAction action = bufferedAction;
+            bool done = action switch
+            {
+                BufferedAction.Punch => TryPunch(),
+                BufferedAction.Dash => TryDash(),
+                BufferedAction.Interact => TryInteract(),
+                BufferedAction.UseItem => TryUseItem(),
+                _ => true,
+            };
+            // Si el intento ha guardado otra acción en el buffer, esa se queda.
+            if (done && bufferedAction == action) ClearInputBuffer();
+        }
+
+        // Aviso de «no tienes estamina»: vibración corta, sonido (si hay) y la barra parpadea (StaminaRefused).
+        void NotifyStaminaRefused()
+        {
+            if (Time.time - lastStaminaRefusedTime < 0.3f) return;
+            lastStaminaRefusedTime = Time.time;
+            StaminaRefused?.Invoke();
+            if (!IsLocalHuman) return;
+            refusedSfx.Play2D();
+            Racoon.Feedback.Vibration.Haptics.Play(this, Racoon.Feedback.Vibration.HapticPresets.StaminaRefused);
+        }
+
         void OnInteractPressed()
         {
-            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || aimingTarget) return;
+            if (!TryInteract()) BufferAction(BufferedAction.Interact);
+        }
 
-            VentilationPlayer ventilation = GetComponent<VentilationPlayer>();
+        bool TryInteract()
+        {
+            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || aimingTarget) return false;
 
             if (ventilation != null && ventilation.TryHandleInteract())
-                return;
+                return true;
 
             AssistInteract();
             StartAction(PlayerState.Interact, interactDuration * ActionTimeScale);
             interactRepeatTimer = interactRepeatInterval * ActionTimeScale;
             InteractRpc(InteractForward);
+            return true;
         }
 
         void OnSwitchItemPressed()
@@ -1741,69 +2035,106 @@ namespace Racoon.Player
 
         void OnUsePressed()
         {
+            if (!TryPunch()) BufferAction(BufferedAction.Punch);
+        }
+
+        bool TryPunch()
+        {
             // Tirado por un objeto no se puede golpear ni lanzar hasta levantarse.
-            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return;
+            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return false;
 
             // Con un objeto en la ruleta, Usar solo la para (HUDController): no golpea ni lanza nada.
-            if (inventory.IsRouletteSpinning) return;
+            if (inventory.IsRouletteSpinning) return true;
 
             // Usar = solo golpear (los objetos van por su propio botón). Un toque rápido es un puñetazo normal;
-            // mantener carga el golpe (sin frenar).
-            if (punchCooldownTimer > 0f || !HasStaminaFor(StaminaCost(punchStaminaCost))) return;
+            // mantener carga el golpe (sin frenar). Si sale del buffer con el botón ya suelto, es un toque.
+            if (punchCooldownTimer > 0f) return false;
+            if (!HasStaminaFor(StaminaCost(punchStaminaCost)))
+            {
+                NotifyStaminaRefused();
+                return true;
+            }
             punchChargeTimer = 0f;
             chargingPunch = true;
+            chargeReadyNotified = false;
+            return true;
         }
 
         void OnUseItemPressed()
         {
-            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return;
+            if (!TryUseItem()) BufferAction(BufferedAction.UseItem);
+        }
+
+        bool TryUseItem()
+        {
+            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return false;
 
             // Algo se queda con la pulsación (invisible con el Antifas: robar).
-            if (UseItemOverride != null && UseItemOverride()) return;
+            if (UseItemOverride != null && UseItemOverride()) return true;
 
             // Llevando un objeto mecánico, los de las cajas están guardados: no se pueden usar.
-            if (IsCarryingMech) return;
+            if (IsCarryingMech) return true;
 
             // Con un objeto en la ruleta, el botón solo la para (HUDController).
-            if (inventory.IsRouletteSpinning || !inventory.HasEquipped) return;
+            if (inventory.IsRouletteSpinning || !inventory.HasEquipped) return true;
 
             // Ahora no se puede usar (otra bebida con la primera activa): no se apunta ni se gasta, se avisa.
             ItemData equipped = inventory.EquippedItem;
             if (equipped != null && !equipped.CanUse(this))
             {
                 ItemUseRefused?.Invoke(equipped);
-                return;
+                return true;
             }
 
             // Se usa al soltar (UpdateItemAim): toque = autoapuntado, mantener = apuntar a mano.
             aimingItem = true;
             aimingTarget = false;
             itemHoldTimer = 0f;
+            return true;
         }
 
         void OnDashPressed()
         {
-            if (extintorActive) return;
+            if (!TryDash()) BufferAction(BufferedAction.Dash);
+        }
+
+        // El final del puñetazo (ya pasado su frame activo) se puede cancelar con un dash.
+        bool CanDashCancelPunch => dashCancelsPunchRecovery && IsInAction && State == PlayerState.Punch && punchHitTimer < 0f;
+
+        bool TryDash()
+        {
+            if (extintorActive) return true;
 
             if (itemRecoveryRequired)
             {
                 OnItemRecoveryMash();
-                return;
+                return true;
             }
 
             if (recoveryDashLockTimer > 0f)
             {
                 recoveryDashLockTimer = recoveryDashLock;
-                return;
+                return true;
             }
 
-            if (IsInAction) return;
-            if (playerLoot != null && playerLoot.IsBagFull) return;
+            if (IsInAction && !CanDashCancelPunch) return false;
+
+            bool bagFull = playerLoot != null && playerLoot.IsBagFull;
+            // Con la bolsa llena: dash corto (o nada, si se desactiva), pero con aviso para que no parezca roto.
+            if (bagFull && !allowDashWithFullBag)
+            {
+                if (IsLocalHuman) Racoon.Feedback.Vibration.Haptics.Play(this, Racoon.Feedback.Vibration.HapticPresets.BagFull, 0.7f);
+                return true;
+            }
 
             if (!infiniteDashActive)
             {
-                if (dashCooldownTimer > 0f) return;
-                if (!HasStaminaFor(StaminaCost(dashStaminaCostFraction))) return;
+                if (dashCooldownTimer > 0f) return false;
+                if (!HasStaminaFor(StaminaCost(dashStaminaCostFraction)))
+                {
+                    NotifyStaminaRefused();
+                    return true;
+                }
                 SpendStamina(dashStaminaCostFraction * maxStamina);
             }
 
@@ -1825,6 +2156,7 @@ namespace Racoon.Player
             StartAction(PlayerState.Dash, dashDuration);
             UpdateInvulnerability();
             DashRpc(direction);
+            return true;
         }
 
         // ---------------- Dash ----------------
@@ -1832,10 +2164,11 @@ namespace Racoon.Player
         [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Owner)]
         void DashRpc(Vector3 direction)
         {
-            // El sonido solo suena si eres el dueño local
-            if (IsOwner)
+            // El dueño lo oye en 2D; los demás, desde donde está el rival (más flojo cuanto más lejos).
+            if (AudioManager.Instance != null)
             {
-                AudioManager.Instance.PlaySFX(2);
+                if (IsLocalHuman) AudioManager.Instance.PlaySFX(SfxId.RacHeh);
+                else AudioManager.Instance.PlaySFXAt(SfxId.RacHeh, transform.position, remoteActionVolume);
             }
 
             // El evento y los VFX se ejecutan para todos los clientes
@@ -1850,7 +2183,7 @@ namespace Racoon.Player
             // El sonido de interacción solo lo reproduce el jugador local
             if (IsOwner)
             {
-                AudioManager.Instance.PlaySFX(1);
+                AudioManager.Instance.PlaySFX(SfxId.RacGrab);
             }
 
             onInteract?.Invoke(this);
@@ -1874,7 +2207,10 @@ namespace Racoon.Player
         {
             get
             {
-                Vector3 direction = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
+                // Con el autoapuntado activo cuenta hacia dónde va a mirar (el cuerpo puede estar aún girando).
+                Vector3 direction = aimAssistTimer > 0f && aimAssistDirection.sqrMagnitude > 0.01f
+                    ? aimAssistDirection
+                    : Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
                 return direction.sqrMagnitude < 0.0001f ? Vector3.forward : direction;
             }
         }
@@ -2012,7 +2348,26 @@ namespace Racoon.Player
             if (direction.sqrMagnitude < 0.0025f) return;
             aimAssistDirection = direction.normalized;
             aimAssistTimer = holdTime;
-            // Giro instantáneo: el impacto o la interacción ya salen hacia el objetivo.
+            // El cuerpo gira deprisa en FixedUpdate (AimAssistTurnRate). Solo si el giro es pequeño se pone ya, para
+            // que no se note el escalón de un par de frames.
+            Quaternion rotation = Quaternion.LookRotation(aimAssistDirection, Vector3.up);
+            if (Quaternion.Angle(body.rotation, rotation) <= 25f)
+            {
+                body.rotation = rotation;
+                transform.rotation = rotation;
+            }
+        }
+
+        // Grados por segundo del giro del autoapuntado (media vuelta en ~0,12 s).
+        const float AimAssistTurnRate = 1440f;
+
+        /// <summary>
+        /// Antes del frame activo del golpe o de la interacción: si el giro del autoapuntado aún no ha acabado, se
+        /// completa ya para que el impacto salga hacia el objetivo.
+        /// </summary>
+        void CompleteAimAssistTurn()
+        {
+            if (aimAssistTimer <= 0f || aimAssistDirection.sqrMagnitude < 0.01f) return;
             Quaternion rotation = Quaternion.LookRotation(aimAssistDirection, Vector3.up);
             body.rotation = rotation;
             transform.rotation = rotation;
@@ -2032,7 +2387,7 @@ namespace Racoon.Player
             for (int i = 0; i < count; i++)
             {
                 PlayerController other = FindPlayerForHitCollider(overlapBuffer[i]);
-                if (other == null || other == this || other == best) continue;
+                if (other == null || other == this || other == best || other.IsHiddenInVent) continue;
                 float score = AssistScore(origin, reference, other.transform.position, punchAssistRange, punchAssistAngle);
                 if (score < 0f || score >= bestScore) continue;
                 bestScore = score;
@@ -2040,6 +2395,23 @@ namespace Racoon.Player
             }
 
             if (best != null) FaceAssistTarget(best.transform.position, assistHoldTime);
+        }
+
+        // ¿Hay cerca algo que aceptar una interacción mantenida (estantería con loot, punto de venta con algo que vender)?
+        // Sin esto, mantener Interact en vacío repetía la animación sin fin y dejaba al jugador al 30 % de velocidad.
+        bool HasRepeatableTargetNearby()
+        {
+            float range = Mathf.Max(interactAssistRange, InteractReach);
+            int count = Physics.OverlapSphereNonAlloc(transform.position + Vector3.up * punchHeight, range, overlapBuffer,
+                interactMask, QueryTriggerInteraction.Collide);
+            for (int i = 0; i < count; i++)
+            {
+                IInteractable interactable = overlapBuffer[i].GetComponentInParent<IInteractable>();
+                if (interactable is not IRepeatableInteractable) continue;
+                // CanInteract es del servidor: en el dueño solo se mira lo que se sabe aquí.
+                if (interactable is LootPoint loot ? loot.LooksLootable : interactable.CanInteract(this)) return true;
+            }
+            return false;
         }
 
         // Recoger o vender: el interactuable útil más cercano (estantería con loot, punto de venta con algo que vender).
@@ -2084,6 +2456,19 @@ namespace Racoon.Player
                 return;
 
             ventilationLocked = locked;
+
+            // Al meterse en un conducto se pierde lo que estuviera preparando: la carga del puñetazo (que si no se
+            // soltaba al salir) y el apuntado de objetos.
+            if (locked)
+            {
+                CancelPunchCharge();
+                punchHitTimer = -1f;
+                aimingItem = false;
+                aimingTarget = false;
+                aimMagnetTarget = null;
+                aimAssistTimer = 0f;
+                ClearInputBuffer();
+            }
 
             desiredVelocity = Vector3.zero;
             desiredDirection = Vector3.zero;
@@ -2134,7 +2519,7 @@ namespace Racoon.Player
                 if (IsLocalHuman)
                 {
                     item.useSfx.Play(transform.position);
-                    AudioManager.Instance.PlaySFX(22);
+                    AudioManager.Instance.PlaySFX(SfxId.ThrowItem);
                 }
             }
 
@@ -2148,6 +2533,7 @@ namespace Racoon.Player
 
         void OwnerCheckPunchHit()
         {
+            CompleteAimAssistTurn();
             lastPunchCheckTime = Time.time;
             lastPunchConnected = false;
 
@@ -2157,6 +2543,7 @@ namespace Racoon.Player
 
             bool playerChecked = false, bananaKicked = false;
             bool dummyHit = false;
+            PlayerController dodger = null;
 
             for (int i = 0; i < count; i++)
             {
@@ -2192,30 +2579,56 @@ namespace Racoon.Player
                 if (playerChecked) continue;
                 PlayerController victim = FindPlayerForHitCollider(overlapBuffer[i]);
                 if (victim == null || victim == this) continue;
-                playerChecked = true;
 
-                // Lo esquivó con un dash: no gastamos un RPC.
-                if (victim.IsInvulnerable) continue;
+                // Lo esquivó con un dash: no gastamos un RPC y seguimos mirando (antes, un rival invulnerable
+                // delante «tapaba» al de al lado y el golpe no le daba a ninguno).
+                if (victim.IsInvulnerable)
+                {
+                    dodger ??= victim;
+                    continue;
+                }
+                playerChecked = true;
                 lastPunchConnected = true;
-                PunchHitRpc(victim.NetworkObject, releasedPunchCharged);
+                PunchHitRpc(victim.NetworkObject, releasedPunchCharged, releasedPunchLevel);
+                // Hit confirm al instante en esta máquina (el del servidor llega una ida y vuelta después).
+                PunchConnected?.Invoke(victim);
             }
+
+            // Resultado del golpe (vibración): esquivado solo si no ha dado a nadie más.
+            PunchOutcome outcome = playerChecked ? PunchOutcome.Hit
+                : dodger != null ? PunchOutcome.Dodged
+                : dummyHit ? PunchOutcome.Dummy
+                : bananaKicked ? PunchOutcome.Banana
+                : PunchOutcome.Whiff;
+            PunchResolved?.Invoke(outcome);
+            // Al que lo esquiva le llega a su máquina (su mando).
+            if (outcome == PunchOutcome.Dodged && dodger.IsSpawned) dodger.PunchDodgedRpc();
+        }
+
+        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Everyone)]
+        void PunchDodgedRpc()
+        {
+            // Esquiva perfecta (el puñetazo le pasa por encima durante el dash): premio de estamina, sonido y texto.
+            if (perfectDodgeStaminaRefund > 0f && !exhausted)
+            {
+                stamina = Mathf.Min(maxStamina, stamina + perfectDodgeStaminaRefund * maxStamina);
+                staminaNormalized.Value = stamina / maxStamina;
+            }
+            if (IsLocalHuman)
+            {
+                perfectDodgeSfx.Play2D();
+                Racoon.VFX.WorldPopupText.Spawn(transform.position + Vector3.up * 2.3f,
+                    Racoon.UI.Localization.Loc.T("hud.perfectdodge"), new Color(0.55f, 0.85f, 1f), 1f, 0.7f, 0.7f, transform);
+            }
+            DodgedPunch?.Invoke();
         }
 
         PlayerController FindPlayerForHitCollider(Collider candidate)
         {
             PlayerController victim = candidate.GetComponentInParent<PlayerController>();
             if (victim != null) return victim;
-
-            if (NetworkManager.Singleton == null || NetworkManager.Singleton.SpawnManager == null)
-                return null;
-
-            foreach (NetworkObject networkObject in NetworkManager.Singleton.SpawnManager.SpawnedObjectsList)
-            {
-                if (networkObject.TryGetComponent(out PlayerController player) && player.hitCollider == candidate)
-                    return player;
-            }
-
-            return null;
+            // Hit Collider fuera de la jerarquía del jugador: registrado al spawnear.
+            return hitColliderOwners.TryGetValue(candidate, out victim) && victim != null ? victim : null;
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -2235,12 +2648,15 @@ namespace Racoon.Player
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-        void PunchHitRpc(NetworkObjectReference victimReference, bool charged)
+        void PunchHitRpc(NetworkObjectReference victimReference, bool charged, byte level)
         {
             if (!victimReference.TryGet(out NetworkObject victimObject) ||
                 !victimObject.TryGetComponent(out PlayerController victim) ||
                 victim == this)
                 return;
+
+            // Dentro de un conducto no se golpea ni se recibe (el cliente podía mandarlo justo al entrar).
+            if (IsHiddenInVent || victim.IsHiddenInVent) return;
 
             // No acepta golpes más rápidos que la animación (con margen por el jitter de red).
             if (Time.time - lastServerPunchTime < punchDuration * 0.75f) return;
@@ -2257,8 +2673,9 @@ namespace Racoon.Player
 
             Vector3 direction = toVictim.sqrMagnitude > 0.0001f ? toVictim.normalized : transform.forward;
             // Cargado: derriba como el 3º del combo (golpe fuerte), con su impacto naranja.
-            float knockback = punchKnockback * (charged ? chargedKnockbackMultiplier : 1f);
-            victim.ServerApplyHit(direction * knockback, this, charged);
+            bool level1 = !charged && level == 1;
+            float knockback = punchKnockback * (charged ? chargedKnockbackMultiplier : level1 ? level1KnockbackMultiplier : 1f);
+            victim.ServerApplyHit(direction * knockback, this, charged, level1 ? level1ComboHits : 1);
         }
 
         // ---------------- Efectos de objetos ----------------
@@ -2268,7 +2685,11 @@ namespace Racoon.Player
         /// como un golpe del combo.
         /// </summary>
         /// <param name="slip">Resbalón (plátano): en vez de pararse en seco patina con su impulso y gira.</param>
-        public void ServerApplyItemStun(float duration, bool slip = false)
+        /// <param name="lootDropFraction">Parte del loot sin vender que se le cae, solo si el aturdimiento se aplica de
+        /// verdad (lo confirma su dueño: si ya estaba tirado o inmune, no pierde nada).</param>
+        /// <param name="dropDirection">Hacia dónde sale despedido lo que se le cae.</param>
+        public void ServerApplyItemStun(float duration, bool slip = false, float lootDropFraction = 0f,
+            Vector3 dropDirection = default)
         {
             if (!IsServer)
             {
@@ -2277,19 +2698,32 @@ namespace Racoon.Player
             }
 
             if (duration <= 0f) return;
-            // Con el chile no le tumba nada (plátano, palomitas...).
-            if (IsChiliActive) return;
+            // Con el chile no le tumba nada (plátano, palomitas...). Tirado o recién levantado, tampoco.
+            if (IsChiliActive || IsStunImmune) return;
 
-            ItemStunRpc(duration, slip);
+            ItemStunRpc(duration, slip, Mathf.Clamp01(lootDropFraction), dropDirection);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        void ConfirmItemStunDropRpc(float fraction, Vector3 direction)
+        {
+            if (fraction <= 0f || playerLoot == null || IsChiliActive) return;
+            playerLoot.ServerDropLoot(direction, fraction);
         }
 
         [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
-        void ItemStunRpc(float duration, bool slip)
+        void ItemStunRpc(float duration, bool slip, float lootDropFraction, Vector3 dropDirection)
         {
-            if (slip)
+            // El servidor ya lo mira (IsStunImmune), pero su copia llega con retraso: aquí manda el valor al día.
+            if (itemRecoveryRequired || stunImmunityTimer > 0f) return;
+
+            // El aturdimiento se aplica: ahora sí se le cae parte de la bolsa (antes se soltaba aunque no cayera).
+            if (lootDropFraction > 0f) ConfirmItemStunDropRpc(lootDropFraction, dropDirection);
+
+            if (slip && AudioManager.Instance != null)
             {
-                // 2. Sonido de dizzy al quedarse tirado por el plátano
-                AudioManager.Instance.PlaySFX(15);
+                // Sonido de dizzy al quedarse tirado por el plátano: en su canal, para cortarlo al levantarse.
+                AudioManager.Instance.PlayChannel(dizzySfxChannel, SfxId.Dizzy);
             }
             // Cancela cualquier golpe que estuviera preparando.
             punchHitTimer = -1f;
@@ -2337,6 +2771,7 @@ namespace Racoon.Player
             // Downed se mantiene hasta levantarse (FinishItemRecovery vuelve a Idle), no solo lo que dura el stun.
             StartAction(PlayerState.Downed, duration);
             ItemRecoveryStarted?.Invoke();
+            ItemStunned?.Invoke(slip);
         }
 
         /// <summary>
@@ -2363,14 +2798,14 @@ namespace Racoon.Player
         {
             if (IsLocalHuman)
             {
-                AudioManager.Instance.PlaySFX(11);
+                AudioManager.Instance.PlaySFX(SfxId.SodaCan);
             }
 
             infiniteDashActive = true;
             energyDrinkVisible.Value = true;
             infiniteDashTimer = Mathf.Max(infiniteDashTimer, duration);
             infiniteDashDuration = Mathf.Max(infiniteDashTimer, 0.01f);
-            energyDrinkEndTime.Value = NetworkManager.ServerTime.Time + infiniteDashTimer;
+            energyDrinkEndTime.Value = Racoon.GameClock.Now + infiniteDashTimer;
             dashCooldownTimer = 0f;
         }
 
@@ -2381,7 +2816,7 @@ namespace Racoon.Player
         public void ServerApplyChili(float duration)
         {
             if (!IsServer || duration <= 0f) return;
-            chiliEndTime.Value = System.Math.Max(chiliEndTime.Value, NetworkManager.ServerTime.Time + duration);
+            chiliEndTime.Value = System.Math.Max(chiliEndTime.Value, Racoon.GameClock.Now + duration);
             controlsInvertedEndTime.Value = 0;
             ChiliRpc(duration);
         }
@@ -2401,7 +2836,7 @@ namespace Racoon.Player
         public void ServerApplyInvertControls(float duration)
         {
             if (!IsServer || duration <= 0f || IsChiliActive) return;
-            controlsInvertedEndTime.Value = System.Math.Max(controlsInvertedEndTime.Value, NetworkManager.ServerTime.Time + duration);
+            controlsInvertedEndTime.Value = System.Math.Max(controlsInvertedEndTime.Value, Racoon.GameClock.Now + duration);
             InvertControlsRpc(duration);
         }
 
@@ -2454,7 +2889,7 @@ namespace Racoon.Player
         /// objetos lanzados...). Se ignora si está en invincibility-frames.
         /// <paramref name="charged"/>: puñetazo cargado; derriba aunque no toque por combo y su impacto sale naranja.
         /// </summary>
-        public void ServerApplyHit(Vector3 knockback, PlayerController attacker = null, bool charged = false)
+        public void ServerApplyHit(Vector3 knockback, PlayerController attacker = null, bool charged = false, int comboWeight = 1)
         {
             if (!IsServer)
             {
@@ -2463,22 +2898,23 @@ namespace Racoon.Player
             }
             if (IsInvulnerable) return;
 
-            ReceiveHitRpc(knockback, attacker != null ? attacker.NetworkObjectId : ulong.MaxValue, charged);
+            ReceiveHitRpc(knockback, attacker != null ? attacker.NetworkObjectId : ulong.MaxValue, charged,
+                (byte)Mathf.Clamp(comboWeight, 1, 3));
         }
 
         // El golpe lo resuelve el dueño de la víctima: tiene la información más reciente de sus
         // i-frames (el valor que ve el servidor llega con latencia), así el dash se siente justo.
         // También lleva la cuenta del combo, así nunca se desincroniza con lo que ve el jugador.
         [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
-        void ReceiveHitRpc(Vector3 knockback, ulong attackerObjectId, bool charged)
+        void ReceiveHitRpc(Vector3 knockback, ulong attackerObjectId, bool charged, byte comboWeight)
         {
             if (IsInvulnerable) return;
 
             // Combo: vuelve a 0 si ha pasado demasiado desde el último golpe.
             if (Time.time - lastHitTime > comboResetTime) comboHits = 0;
             lastHitTime = Time.time;
-            comboHits++;
-            int hitNumber = comboHits;
+            comboHits += Mathf.Max(1, comboWeight);
+            int hitNumber = Mathf.Min(comboHits, hitsForHeavy);
             bool heavy = charged || comboHits >= hitsForHeavy;
             if (heavy) comboHits = 0;
             HitReaction reaction = heavy ? heavyHit : lightHit;
@@ -2520,7 +2956,7 @@ namespace Racoon.Player
             {
                 if (heavy)
                 {
-                    AudioManager.Instance.PlaySFX(15);
+                    AudioManager.Instance.PlaySFX(SfxId.Dizzy);
 
                 }
             }
@@ -2534,6 +2970,9 @@ namespace Racoon.Player
             LastHitWasCharged = charged;
 
             // El golpe fuerte le hace soltar parte del loot que no ha vendido (lo decide el servidor).
+            // Un golpe interrumpe la venta: el tiempo manteniendo en la caja vuelve a cero.
+            if (IsServer) SellPoint.ServerResetHoldFor(this);
+
             if (heavy && IsServer && playerLoot != null)
             {
                 Vector3 away = attacker != null ? transform.position - attacker.transform.position : -transform.forward;

@@ -1,6 +1,10 @@
+﻿using Racoon;
+using Racoon.Cameras;
+using Racoon.Network;
 using Racoon.Player;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using Unity.Netcode;
 using UnityEngine.SceneManagement;
@@ -10,7 +14,7 @@ public class PauseMenu : MonoBehaviour
     [Header("UI")]
     [SerializeField] GameObject pausePanel;
 
-    [Header("Men� principal")]
+    [Header("Menú principal")]
     [SerializeField] GameObject pausedText;
     [SerializeField] GameObject resumeButton;
     [SerializeField] GameObject optionsButton;
@@ -23,7 +27,11 @@ public class PauseMenu : MonoBehaviour
     [SerializeField] TMP_Text displayModeButtonText;
 
     bool isPaused;
-    bool cursorLockedForGameplay;
+    // En partidas locales (todo en este PC) la pausa congela el juego de verdad: Time.timeScale = 0 y el reloj de
+    // partida (GameClock) parado. En online solo se bloquean los controles del jugador local.
+    bool frozeTime;
+
+    public static bool IsPaused { get; private set; }
 
     void Start()
     {
@@ -36,41 +44,58 @@ public class PauseMenu : MonoBehaviour
         SetMainMenuObjects(true);
 
         isPaused = false;
+        IsPaused = false;
+        Racoon.Feedback.Vibration.Haptics.Paused = false;
 
         Cursor.visible = true;
         Cursor.lockState = CursorLockMode.None;
 
         RefreshDisplayModeText();
+        // Opciones de vibración del mando (botones creados debajo del de pantalla).
+        Racoon.UI.HapticsOptionsUI.Attach(displayModeButtonText);
     }
 
     void Update()
     {
-        if (Keyboard.current == null)
+        bool pausePressed = Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame;
+        bool backPressed = false;
+
+        // Cualquier mando conectado puede pausar (Start) y volver atrás (B / Círculo) dentro del menú.
+        foreach (Gamepad pad in Gamepad.all)
+        {
+            if (pad.startButton.wasPressedThisFrame) pausePressed = true;
+            if (pad.buttonEast.wasPressedThisFrame) backPressed = true;
+        }
+
+        if (!isPaused)
+        {
+            if (pausePressed && CanPause())
+                Pause();
+            return;
+        }
+
+        if (!pausePressed && !backPressed)
             return;
 
-        if (Keyboard.current.escapeKey.wasPressedThisFrame)
+        // Si estamos en Opciones, volvemos al menú de pausa.
+        if (optionsPanel != null && optionsPanel.activeSelf)
         {
-            // Si todav�a no estamos pausados,
-            // abrimos el men� de pausa.
-            if (!isPaused)
-            {
-                Pause();
-                return;
-            }
-
-            // Si estamos en Options,
-            // ESC vuelve al men� de pausa.
-            if (optionsPanel != null &&
-                optionsPanel.activeSelf)
-            {
-                CloseOptions();
-                return;
-            }
-
-            // Si estamos en el men� principal de pausa,
-            // ESC vuelve al juego.
-            Resume();
+            CloseOptions();
+            return;
         }
+
+        // En el menú principal de pausa: Esc / Start / B vuelven al juego.
+        Resume();
+    }
+
+    static bool CanPause()
+    {
+        // Sin jugador todavía (lobby, cuenta atrás de conexión) o con la partida acabada no hay nada que pausar.
+        if (PlayerController.Local == null)
+            return false;
+
+        MatchTimer timer = FindAnyObjectByType<MatchTimer>();
+        return timer == null || !timer.IsFinished;
     }
 
     // ============================================================
@@ -83,6 +108,9 @@ public class PauseMenu : MonoBehaviour
             return;
 
         isPaused = true;
+        IsPaused = true;
+        // Mando: se corta la vibración del juego (los menús siguen vibrando al navegar).
+        Racoon.Feedback.Vibration.Haptics.Paused = true;
 
         if (pausePanel != null)
             pausePanel.SetActive(true);
@@ -92,11 +120,21 @@ public class PauseMenu : MonoBehaviour
         if (optionsPanel != null)
             optionsPanel.SetActive(false);
 
-        // Bloqueamos �nicamente los controles del jugador local.
-        PlayerController.SetLocalInputEnabled(false);
+        // Bloqueamos los controles de los jugadores de este PC (sin pisar lo que haya decidido la partida).
+        PlayerController.SetLocalInputPaused(true);
+
+        if (GameSession.IsLocalMatch)
+        {
+            CameraFX.CancelHitstop();
+            Time.timeScale = 0f;
+            GameClock.SetPaused(true);
+            frozeTime = true;
+        }
 
         Cursor.visible = true;
         Cursor.lockState = CursorLockMode.None;
+
+        SelectButton(resumeButton);
     }
 
     // ============================================================
@@ -109,6 +147,8 @@ public class PauseMenu : MonoBehaviour
             return;
 
         isPaused = false;
+        IsPaused = false;
+        Racoon.Feedback.Vibration.Haptics.Paused = false;
 
         if (pausePanel != null)
             pausePanel.SetActive(false);
@@ -118,11 +158,25 @@ public class PauseMenu : MonoBehaviour
         if (optionsPanel != null)
             optionsPanel.SetActive(false);
 
-        // Devolvemos el control al jugador local.
-        PlayerController.SetLocalInputEnabled(true);
+        UnfreezeTime();
+        PlayerController.SetLocalInputPaused(false);
 
+        // Confined (no Locked): el apuntado con ratón necesita la posición real del cursor.
         Cursor.visible = false;
-        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.lockState = CursorLockMode.Confined;
+
+        if (EventSystem.current != null)
+            EventSystem.current.SetSelectedGameObject(null);
+    }
+
+    void UnfreezeTime()
+    {
+        if (!frozeTime)
+            return;
+
+        frozeTime = false;
+        Time.timeScale = 1f;
+        GameClock.SetPaused(false);
     }
 
     // ============================================================
@@ -137,6 +191,12 @@ public class PauseMenu : MonoBehaviour
             optionsPanel.SetActive(true);
 
         RefreshDisplayModeText();
+
+        if (optionsPanel != null)
+        {
+            var firstButton = optionsPanel.GetComponentInChildren<UnityEngine.UI.Selectable>();
+            if (firstButton != null) SelectButton(firstButton.gameObject);
+        }
     }
 
     public void CloseOptions()
@@ -145,6 +205,7 @@ public class PauseMenu : MonoBehaviour
             optionsPanel.SetActive(false);
 
         SetMainMenuObjects(true);
+        SelectButton(optionsButton);
     }
 
     // ============================================================
@@ -170,6 +231,18 @@ public class PauseMenu : MonoBehaviour
     void OnEnable() => Racoon.UI.Localization.Loc.Changed += RefreshDisplayModeText;
     void OnDisable() => Racoon.UI.Localization.Loc.Changed -= RefreshDisplayModeText;
 
+    void OnDestroy()
+    {
+        // Si se sale de la escena con el juego en pausa, nada se queda congelado.
+        if (isPaused)
+        {
+            UnfreezeTime();
+            PlayerController.SetLocalInputPaused(false);
+            Racoon.Feedback.Vibration.Haptics.Paused = false;
+        }
+        IsPaused = false;
+    }
+
     void RefreshDisplayModeText()
     {
         if (displayModeButtonText == null)
@@ -193,12 +266,20 @@ public class PauseMenu : MonoBehaviour
 
     public void ReturnToMainMenu()
     {
-        // Cerramos correctamente la sesi�n de red antes
+        UnfreezeTime();
+        Time.timeScale = 1f;
+        PlayerController.SetLocalInputPaused(false);
+        isPaused = false;
+        IsPaused = false;
+
+        // Cerramos correctamente la sesión de red antes
         // de abandonar la escena de juego.
         if (NetworkManager.Singleton != null)
         {
             NetworkManager.Singleton.Shutdown();
         }
+
+        Racoon.Feedback.Vibration.Haptics.Paused = false;
 
         SceneManager.LoadScene(
             "SCN_MainMenu"
@@ -206,7 +287,7 @@ public class PauseMenu : MonoBehaviour
     }
 
     // ============================================================
-    // OBJETOS DEL MEN� PRINCIPAL DE PAUSA
+    // OBJETOS DEL MENÚ PRINCIPAL DE PAUSA
     // ============================================================
 
     void SetMainMenuObjects(bool active)
@@ -222,5 +303,15 @@ public class PauseMenu : MonoBehaviour
 
         if (mainMenuButton != null)
             mainMenuButton.SetActive(active);
+    }
+
+    static void SelectButton(GameObject button)
+    {
+        // Navegación con mando: sin un botón seleccionado el stick no mueve nada en el menú.
+        if (button == null || !button.activeInHierarchy || EventSystem.current == null)
+            return;
+
+        EventSystem.current.SetSelectedGameObject(null);
+        EventSystem.current.SetSelectedGameObject(button);
     }
 }
