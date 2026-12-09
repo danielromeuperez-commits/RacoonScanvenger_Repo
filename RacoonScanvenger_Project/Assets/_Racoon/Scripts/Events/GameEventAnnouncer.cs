@@ -167,6 +167,8 @@ namespace Racoon.Events
             animator.ResetTrigger(LeaveId);
             animator.SetTrigger(ShowId);
             PlayChime();
+            // El ding-dong también en el mando de todas las personas de esta máquina.
+            Racoon.Feedback.Vibration.Haptics.PlayLocalHumans(Racoon.Feedback.Vibration.HapticPresets.Announce);
             CameraFX.Play(theme.announceFx, 1f, accent);
         }
 

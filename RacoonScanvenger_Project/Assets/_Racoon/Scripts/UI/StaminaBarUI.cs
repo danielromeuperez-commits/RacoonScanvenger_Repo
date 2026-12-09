@@ -32,7 +32,27 @@ namespace Racoon.UI
         [Header("World Space")]
         [SerializeField] bool faceCamera = false;
 
+        [Header("Aviso de «sin estamina»")]
+        [Tooltip("Al intentar golpear o hacer dash sin estamina, la barra parpadea de este color y da un saltito.")]
+        [SerializeField] Color refusedColor = new(1f, 0.15f, 0.1f);
+        [SerializeField, Min(0.05f)] float refusedFlashTime = 0.35f;
+        [SerializeField, Range(0f, 0.5f)] float refusedPunchScale = 0.18f;
+
         float displayedValue = 1f;
+        PlayerController subscribed;
+        float refusedFlash;
+        Vector3 baseScale = Vector3.one;
+        bool baseScaleCaptured;
+
+        void Subscribe()
+        {
+            if (subscribed == target) return;
+            if (subscribed != null) subscribed.StaminaRefused -= OnStaminaRefused;
+            subscribed = target;
+            if (subscribed != null) subscribed.StaminaRefused += OnStaminaRefused;
+        }
+
+        void OnStaminaRefused() => refusedFlash = 1f;
 
         void OnEnable()
         {
@@ -43,7 +63,14 @@ namespace Racoon.UI
             }
         }
 
-        void OnDisable() => PlayerController.LocalPlayerSpawned -= OnLocalPlayerSpawned;
+        void OnDisable()
+        {
+            PlayerController.LocalPlayerSpawned -= OnLocalPlayerSpawned;
+            if (subscribed != null) subscribed.StaminaRefused -= OnStaminaRefused;
+            subscribed = null;
+            refusedFlash = 0f;
+            if (baseScaleCaptured) transform.localScale = baseScale;
+        }
 
         void OnLocalPlayerSpawned(PlayerController player)
         {
@@ -53,19 +80,33 @@ namespace Racoon.UI
 
         void Update()
         {
+            Subscribe();
+            if (!baseScaleCaptured)
+            {
+                baseScale = transform.localScale;
+                baseScaleCaptured = true;
+            }
+
             float value = target != null && target.IsSpawned ? target.StaminaNormalized : 1f;
             displayedValue = Mathf.Lerp(displayedValue, value, 1f - Mathf.Exp(-fillSmoothing * Time.deltaTime));
+
+            // Parpadeo (3 pulsos que se apagan) y saltito de escala al rechazar una acción.
+            refusedFlash = Mathf.MoveTowards(refusedFlash, 0f, Time.unscaledDeltaTime / refusedFlashTime);
+            float blink = refusedFlash > 0f ? refusedFlash * (0.5f + 0.5f * Mathf.Cos((1f - refusedFlash) * Mathf.PI * 6f)) : 0f;
+            transform.localScale = baseScale * (1f + refusedPunchScale * refusedFlash * refusedFlash);
 
             if (fill != null)
             {
                 fill.fillAmount = displayedValue;
                 bool exhausted = target != null && target.IsOwner && target.IsExhausted;
-                fill.color = exhausted ? exhaustedColor : Color.Lerp(emptyColor, fullColor, displayedValue);
+                Color color = exhausted ? exhaustedColor : Color.Lerp(emptyColor, fullColor, displayedValue);
+                fill.color = Color.Lerp(color, refusedColor, blink);
             }
 
             if (canvasGroup != null)
             {
-                float targetAlpha = target == null || (hideWhenFull && value >= 0.999f) ? 0f : 1f;
+                float targetAlpha = target == null || (hideWhenFull && value >= 0.999f && refusedFlash <= 0f) ? 0f : 1f;
+                if (refusedFlash > 0f && target != null) canvasGroup.alpha = 1f;
                 canvasGroup.alpha = Mathf.MoveTowards(canvasGroup.alpha, targetAlpha, fadeSpeed * Time.deltaTime);
             }
         }

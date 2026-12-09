@@ -27,6 +27,7 @@ public class FridgeLoot : MonoBehaviour
     [SerializeField] Bounds pocket = new(new Vector3(0.75f, 1f, -1.2f), new Vector3(1.7f, 2.4f, 0.8f));
 
     bool doorsSolid = true;
+    int lastUser = -1;
     readonly Dictionary<Collider, bool> ignoring = new();   // collider de jugador → ignora las puertas ahora
     readonly List<Collider> scratch = new();
 
@@ -47,7 +48,11 @@ public class FridgeLoot : MonoBehaviour
         if (lootPoint == null) return;
         int user = lootPoint.CurrentUserClientId;
         if (animator != null) animator.SetBool(OpenId, user >= 0);
-
+        if (user != lastUser)
+        {
+            lastUser = user;
+            if (user >= 0) PlayOpenHaptics(user);
+        }
         SetDoorsSolid(DoorsFullyOpen());
         if (doorsSolid) UpdateIgnores(user);
     }
@@ -57,6 +62,14 @@ public class FridgeLoot : MonoBehaviour
         if (animator == null || !animator.isActiveAndEnabled) return false;
         if (animator.IsInTransition(0)) return false;
         return animator.GetCurrentAnimatorStateInfo(0).shortNameHash == OpenStateId;
+    }
+
+    // Quien la abre nota la goma que se despega y la puerta.
+    static void PlayOpenHaptics(int user)
+    {
+        foreach (PlayerController player in PlayerController.LocalPlayers)
+            if (player != null && player.IsLocalHuman && (int)player.PlayerKey == user)
+                Racoon.Feedback.Vibration.Haptics.Play(player, Racoon.Feedback.Vibration.HapticPresets.FridgeOpen);
     }
 
     void SetDoorsSolid(bool solid)

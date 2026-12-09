@@ -78,7 +78,7 @@ namespace Racoon.Network
         public PlayerCharacterDefinition SelectedCharacter => Roster != null ? Roster.Get(localSelectedCharacter) : null;
 
         public string SelectedCharacterName =>
-            SelectedCharacter != null ? SelectedCharacter.displayName : Racoon.UI.Localization.Loc.T("lobby.nocharacter");
+            SelectedCharacter != null ? SelectedCharacter.DisplayName : Racoon.UI.Localization.Loc.T("lobby.nocharacter");
 
         public Sprite SelectedCharacterPortrait =>
             SelectedCharacter != null ? SelectedCharacter.portrait : null;
@@ -105,7 +105,7 @@ namespace Racoon.Network
             }
         }
 
-        public string RivalCharacterName => RivalCharacter != null ? RivalCharacter.displayName : "";
+        public string RivalCharacterName => RivalCharacter != null ? RivalCharacter.DisplayName : "";
 
         /// <summary>Personaje bloqueado (PlayerCharacterDefinition.locked): nadie puede elegirlo.</summary>
         public bool IsCharacterLocked(int characterIndex)
@@ -331,7 +331,7 @@ namespace Racoon.Network
             readyCount.Value = readyClients.Count;
             SetPick(clientId, characterIndex, true);
 
-            Debug.Log($"Jugador {clientId} READY. {readyCount.Value}/{MaxPlayers}");
+            Racoon.GameLog.Log($"Jugador {clientId} READY. {readyCount.Value}/{MaxPlayers}");
 
             if (connectedCount.Value >= MaxPlayers && readyCount.Value >= MaxPlayers)
                 StartGameServer();
@@ -367,7 +367,7 @@ namespace Racoon.Network
             }
 
             gameStarted.Value = true;
-            Debug.Log($"Partida local con {slots.Count} jugadores. Comienza la partida.");
+            Racoon.GameLog.Log($"Partida local con {slots.Count} jugadores. Comienza la partida.");
             return true;
         }
 
@@ -393,7 +393,7 @@ namespace Racoon.Network
 
             gameStarted.Value = true;
 
-            Debug.Log("Todos los jugadores están READY. Comienza la partida.");
+            Racoon.GameLog.Log("Todos los jugadores están READY. Comienza la partida.");
         }
     }
 }

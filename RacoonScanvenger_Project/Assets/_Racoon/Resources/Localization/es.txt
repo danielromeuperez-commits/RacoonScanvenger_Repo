@@ -6,6 +6,15 @@ menu.title = ASALTO MAPACHE
 menu.play = JUGAR
 menu.options = OPCIONES
 menu.exit = SALIR
+menu.singleplayer = Un jugador
+menu.multiplayer = Multijugador
+menu.training = Entrenamiento
+menu.back = Menú principal
+
+# --- Personajes ---
+character.racoon = Mapache
+character.opossum = Zarigüeya
+character.redpanda = Panda rojo
 
 # --- Opciones ---
 options.title = OPCIONES
@@ -17,6 +26,12 @@ options.return = Volver
 options.display.fullscreen = P. COMPLETA
 options.display.windowed = MODO VENTANA
 options.display.short = Pantalla
+options.haptics.intensity = VIBRACIÓN: {0}
+options.haptics.triggers = GATILLOS ADAPTATIVOS: {0}
+options.haptics.light = LUZ DEL MANDO: {0}
+options.haptics.menus = VIBRACIÓN EN MENÚS: {0}
+options.on = SÍ
+options.off = NO
 
 # --- Controles ---
 controls.title = CONTROLES\n\n
@@ -153,3 +168,13 @@ event.double.left = QUEDAN {0}
 event.double.soldout = ¡AGOTADA!
 event.speed.title = ¡RITMO ACELERADO!
 event.speed.subtitle = El reloj corre x{0} hasta el final de la partida.
+hud.knockdown = ¡DERRIBO!
+match.sellnow.title = ¡VENDE YA!
+match.sellnow.subtitle = Lo que no vendas no cuenta. ¡Corre a la caja!
+match.points = {0} PTS
+match.unsold = +{0} sin vender
+hud.perfectdodge = ¡ESQUIVA!
+hud.charge1 = ¡CARGA!
+hud.comeback = ¡OBJETO DE REMONTADA!
+event.double.lefttime = {0}s
+event.double.expired = ¡SE ACABÓ!

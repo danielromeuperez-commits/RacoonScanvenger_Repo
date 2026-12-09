@@ -172,7 +172,10 @@ namespace Racoon.Player
         public int ServerAddLootUpTo(int points, float weight) => ServerAddLootUpTo(points, weight, 0);
 
         /// <summary>Igual, apuntando qué producto es (<paramref name="kind"/> = DroppedLoot.Variant).</summary>
-        public int ServerAddLootUpTo(int points, float weight, int kind)
+        public int ServerAddLootUpTo(int points, float weight, int kind) => ServerAddLootUpTo(points, weight, kind, true);
+
+        /// <summary>Igual; con <paramref name="notifyFull"/> = false no avisa de «bolsa llena» si no cabe nada.</summary>
+        public int ServerAddLootUpTo(int points, float weight, int kind, bool notifyFull)
         {
             if (!IsServer)
             {
@@ -191,7 +194,7 @@ namespace Racoon.Player
             int accepted = Mathf.Min(points, BagSpace);
             if (accepted <= 0)
             {
-                ServerNotifyBagFull();
+                if (notifyFull) ServerNotifyBagFull();
                 return 0;
             }
 
@@ -213,7 +216,7 @@ namespace Racoon.Player
         {
             if (AudioManager.Instance != null)
             {
-                AudioManager.Instance.PlaySFX(24);
+                AudioManager.Instance.PlaySFX(SfxId.NoMoreSpace);
             }
 
             BagFullRejected?.Invoke();
@@ -251,10 +254,21 @@ namespace Racoon.Player
             }
 
             if (pendingPoints.Value <= 0)
+            {
+                // Bolsa vacía pero con un objeto mecánico encima: se entrega igualmente (sin puntos).
+                if (TryGetComponent(out PlayerController carrier) && carrier.IsCarryingMech)
+                {
+                    carrier.ServerSetCarriedMech(MechKind.None);
+                    carriedWeight.Value = 0f;
+                    return true;
+                }
                 return false;
+            }
 
-            bankedPoints.Value += pendingPoints.Value;
+            int sold = pendingPoints.Value;
+            bankedPoints.Value += sold;
             pendingPoints.Value = 0;
+            SoldRpc(sold);
             carriedWeight.Value = 0f;
             bag.Clear();
 
@@ -263,6 +277,16 @@ namespace Racoon.Player
                 controller.ServerSetCarriedMech(MechKind.None);
 
             return true;
+        }
+
+        // Todos: «+N» dorado que sube desde el jugador al vender (más grande cuanto más vende).
+        [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
+        void SoldRpc(int points)
+        {
+            if (points <= 0 || Application.isBatchMode) return;
+            float size = Mathf.Lerp(1f, 1.8f, Mathf.Clamp01(points / (float)bagCapacity));
+            Racoon.VFX.WorldPopupText.Spawn(transform.position + Vector3.up * 2.4f, $"+{points}",
+                new Color(1f, 0.85f, 0.25f), size, 1.2f, 1.4f, transform);
         }
 
         /// <summary>
@@ -327,7 +351,10 @@ namespace Racoon.Player
         /// asegurados (los vendidos, los del marcador); la bolsa sin entregar no se toca. Pasan tal cual a los puntos
         /// asegurados del ladrón. Devuelve los puntos robados (Antifas).
         /// </summary>
-        public int ServerStealBankedPoints(PlayerLoot thief, float fraction)
+        public int ServerStealBankedPoints(PlayerLoot thief, float fraction) => ServerStealBankedPoints(thief, fraction, 0);
+
+        /// <summary>Igual, robando como mucho <paramref name="maxAmount"/> puntos (0 = sin tope).</summary>
+        public int ServerStealBankedPoints(PlayerLoot thief, float fraction, int maxAmount)
         {
             if (!IsServer)
             {
@@ -339,6 +366,7 @@ namespace Racoon.Player
                 return 0;
 
             int amount = Mathf.Clamp(Mathf.RoundToInt(bankedPoints.Value * fraction), 1, bankedPoints.Value);
+            if (maxAmount > 0) amount = Mathf.Min(amount, maxAmount);
             bankedPoints.Value -= amount;
             thief.bankedPoints.Value += amount;
             return amount;
@@ -402,60 +430,6 @@ namespace Racoon.Player
                 if (entry.points > 0) bag[i] = entry;
                 else bag.RemoveAt(i);
             }
-        }
-
-        // ---------------- Resultado de partida ----------------
-
-        /// <summary>
-        /// Solo servidor. Envía al dueño de este jugador
-        /// si ha ganado o perdido la partida.
-        /// </summary>
-        public void ServerSendMatchResult(bool won)
-        {
-            if (!IsServer)
-            {
-                Debug.LogWarning("ServerSendMatchResult solo se puede llamar en el servidor.", this);
-                return;
-            }
-
-            MatchResultRpc(won);
-        }
-
-        /// <summary>
-        /// Se ejecuta únicamente en el cliente dueño de este jugador.
-        /// Por ahora solo muestra el resultado en la consola.
-        /// </summary>
-        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
-        void MatchResultRpc(bool won)
-        {
-            if (won)
-                Debug.Log("HAS GANADO");
-            else
-                Debug.Log("HAS PERDIDO");
-        }
-
-        /// <summary>
-        /// Solo servidor. Envía al dueño de este jugador
-        /// el resultado de empate.
-        /// </summary>
-        public void ServerSendDrawResult()
-        {
-            if (!IsServer)
-            {
-                Debug.LogWarning("ServerSendDrawResult solo se puede llamar en el servidor.", this);
-                return;
-            }
-
-            DrawResultRpc();
-        }
-
-        /// <summary>
-        /// Se ejecuta únicamente en el cliente dueño de este jugador.
-        /// </summary>
-        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
-        void DrawResultRpc()
-        {
-            Debug.Log("EMPATE");
         }
     }
 }

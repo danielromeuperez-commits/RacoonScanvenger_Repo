@@ -76,7 +76,7 @@ public class SpawnerMechItems : NetworkBehaviour
             float min = Mathf.Max(0f, Mathf.Min(spawnTimeRange.x, spawnTimeRange.y));
             float max = Mathf.Max(spawnTimeRange.x, spawnTimeRange.y);
             spawnAt.Value = Random.Range(min, max);
-            Debug.Log($"[Servidor] Objeto mecánico: saldrá en el segundo {spawnAt.Value:F0} de partida.", this);
+            Racoon.GameLog.Log($"[Servidor] Objeto mecánico: saldrá en el segundo {spawnAt.Value:F0} de partida.", this);
         }
 
         float target = spawnAt.Value;
@@ -249,6 +249,6 @@ public class SpawnerMechItems : NetworkBehaviour
         if (!selectedObj.activeSelf)
             selectedObj.SetActive(true);
 
-        Debug.Log($"[{(IsServer ? "Servidor" : "Cliente")}] Objeto mecánico en su punto: {selectedObj.name}", selectedObj);
+        Racoon.GameLog.Log($"[{(IsServer ? "Servidor" : "Cliente")}] Objeto mecánico en su punto: {selectedObj.name}", selectedObj);
     }
 }

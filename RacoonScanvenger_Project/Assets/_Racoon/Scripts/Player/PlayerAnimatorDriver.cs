@@ -126,9 +126,62 @@ namespace Racoon.Player
             lastPosition = controller.transform.position;
             sackSize = TargetSackSize;
             controller.ActionStarted += OnActionStarted;
+            controller.onHitReceived.AddListener(OnHitReceived);
         }
 
-        void OnDisable() => controller.ActionStarted -= OnActionStarted;
+        void OnDisable()
+        {
+            controller.ActionStarted -= OnActionStarted;
+            controller.onHitReceived.RemoveListener(OnHitReceived);
+            EndFreeze();
+        }
+
+        // ---------------- Congelado del impacto ----------------
+        //
+        // Al conectar un golpe, la animación del que pega y la del que recibe se paran un instante (solo ellos dos, el
+        // resto del juego sigue): el impacto «pesa» sin el tirón de un hitstop global y funciona también en online.
+
+        [Header("Impacto")]
+        [Tooltip("Segundos que se congela la animación del atacante y la víctima al conectar un golpe (0 = nada).")]
+        [SerializeField, Range(0f, 0.2f)] float hitFreezeTime = 0.06f;
+        [Tooltip("Congelado con el golpe fuerte (derribo o cargado).")]
+        [SerializeField, Range(0f, 0.25f)] float heavyHitFreezeTime = 0.1f;
+
+        float freezeUntil = -1f;
+        float speedBeforeFreeze = 1f;
+        bool frozen;
+
+        void OnHitReceived(PlayerController attacker)
+        {
+            bool heavy = controller.State == PlayerState.Knockdown || controller.LastHitWasCharged;
+            float time = heavy ? heavyHitFreezeTime : hitFreezeTime;
+            Freeze(time);
+            if (attacker != null)
+            {
+                PlayerAnimatorDriver other = attacker.GetComponentInChildren<PlayerAnimatorDriver>();
+                if (other != null) other.Freeze(time);
+            }
+        }
+
+        /// <summary>Para la animación de este personaje <paramref name="seconds"/> segundos (reales).</summary>
+        public void Freeze(float seconds)
+        {
+            if (animator == null || seconds <= 0f) return;
+            if (!frozen)
+            {
+                speedBeforeFreeze = animator.speed;
+                frozen = true;
+            }
+            animator.speed = 0f;
+            freezeUntil = Mathf.Max(freezeUntil, Time.unscaledTime + seconds);
+        }
+
+        void EndFreeze()
+        {
+            if (!frozen) return;
+            frozen = false;
+            if (animator != null) animator.speed = speedBeforeFreeze;
+        }
 
         float TargetSackSize => loot != null
             // Lleno del todo con la bolsa llena (BagCapacity de PlayerLoot), no con el peso máximo, que llega antes.
@@ -160,6 +213,7 @@ namespace Racoon.Player
         void Update()
         {
             if (animator == null) return;
+            if (frozen && Time.unscaledTime >= freezeUntil) EndFreeze();
             if (hasState) animator.SetInteger(stateHash, (int)controller.State);
 
             // La velocidad se calcula por desplazamiento, así funciona igual en el dueño y en el rival.

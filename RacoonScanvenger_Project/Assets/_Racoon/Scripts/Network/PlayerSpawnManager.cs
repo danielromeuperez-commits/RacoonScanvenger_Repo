@@ -216,7 +216,7 @@ namespace Racoon.Network
                 true
             );
 
-            Debug.Log(
+            Racoon.GameLog.Log(
                 $"Jugador {clientId} creado como " +
                 $"{character.displayName}."
             );
@@ -257,7 +257,7 @@ namespace Racoon.Network
             if (slot == 0) playerObject.SpawnAsPlayerObject(NetworkManager.ServerClientId, true);
             else playerObject.SpawnWithOwnership(NetworkManager.ServerClientId, true);
 
-            Debug.Log($"Jugador local {slot + 1} creado como {character.displayName}{(data.isAI ? " (IA)" : "")}.");
+            Racoon.GameLog.Log($"Jugador local {slot + 1} creado como {character.displayName}{(data.isAI ? " (IA)" : "")}.");
             return true;
         }
 

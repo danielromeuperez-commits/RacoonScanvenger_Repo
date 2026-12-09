@@ -37,6 +37,22 @@ public class SellPoint : MonoBehaviour, IRepeatableInteractable
         Mathf.Min(maxHoldTime, baseHoldTime + secondsPerPoint * Mathf.Max(0, points)) *
         (player != null ? player.ActionTimeScale : 1f);
 
+    static readonly System.Collections.Generic.List<SellPoint> all = new();
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetStatics() => all.Clear();
+
+    void OnEnable() => all.Add(this);
+    void OnDisable() => all.Remove(this);
+
+    /// <summary>Solo servidor. <paramref name="player"/> ha recibido un golpe: pierde lo que llevaba mantenido en cualquier caja.</summary>
+    public static void ServerResetHoldFor(PlayerController player)
+    {
+        if (player == null) return;
+        foreach (SellPoint point in all)
+            if (point != null) point.hold.Reset(player);
+    }
+
     void Start()
     {
         // En todas las instancias (también en los clientes): cada una enseña el aviso a su jugador local.
@@ -56,7 +72,9 @@ public class SellPoint : MonoBehaviour, IRepeatableInteractable
         if (!player.TryGetComponent(out PlayerLoot playerLoot))
             return false;
 
-        return playerLoot.PendingPoints > 0;
+        // También con la bolsa vacía si lleva un objeto mecánico (p. ej. le han hecho soltarlo todo de un golpe):
+        // si no, no había forma de quitarse el despertador sonando.
+        return playerLoot.PendingPoints > 0 || player.IsCarryingMech;
     }
 
     /// <summary>

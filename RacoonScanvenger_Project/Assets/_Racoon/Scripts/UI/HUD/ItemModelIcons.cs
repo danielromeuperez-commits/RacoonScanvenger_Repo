@@ -83,15 +83,17 @@ namespace Racoon.UI.HUD
                 light.type = LightType.Directional;
                 light.intensity = 1.25f;
                 light.cullingMask = 1 << Layer;
+                light.renderingLayerMask = ~0;   // los shaders «Luces URP por capa» filtran por rendering layer
                 light.shadows = LightShadows.None;
                 lightGo.transform.rotation = Quaternion.Euler(40f, -60f, 0f);
 
-                cam.Render();
+                RenderIsolated(cam, light);
 
                 RenderTexture previous = RenderTexture.active;
                 RenderTexture.active = texture;
                 var pixels = new Texture2D(Size, Size, TextureFormat.RGBA32, true) { name = "Icono " + name };
                 pixels.ReadPixels(new Rect(0, 0, Size, Size), 0, 0);
+                LiftDarkIcon(pixels);   // antes del contorno: la tinta no cuenta como objeto
                 AddOutline(pixels);
                 pixels.Apply(true, false);
                 RenderTexture.active = previous;
@@ -104,6 +106,49 @@ namespace Racoon.UI.HUD
                 Object.DestroyImmediate(camGo);
                 Object.DestroyImmediate(lightGo);
                 Object.DestroyImmediate(model);
+            }
+        }
+
+        // La foto no puede depender de la luz de la escena. Antes, URP usaba como luz principal el sol de la escena (no la
+        // del estudio): según el nivel, el momento o hacia dónde mirase el sol, el modelo salía en sombra (FlatKit lo
+        // pinta con el color de sombra) y el icono quedaba casi negro, como una silueta, y así se quedaba en caché.
+        // Durante el Render (síncrono) la luz del estudio es el sol, las demás luces no ven la capa del estudio y la
+        // luz ambiente es plana y clara; después se restaura todo.
+        static void RenderIsolated(Camera cam, Light studioLight)
+        {
+            Light previousSun = RenderSettings.sun;
+            AmbientMode previousMode = RenderSettings.ambientMode;
+            Color previousAmbient = RenderSettings.ambientLight;
+            float previousIntensity = RenderSettings.ambientIntensity;
+            SphericalHarmonicsL2 previousProbe = RenderSettings.ambientProbe;
+            var touched = new List<(Light light, int mask)>();
+            try
+            {
+                foreach (Light other in Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
+                {
+                    if (other == studioLight || (other.cullingMask & (1 << Layer)) == 0) continue;
+                    touched.Add((other, other.cullingMask));
+                    other.cullingMask &= ~(1 << Layer);
+                }
+                RenderSettings.sun = studioLight;
+                RenderSettings.ambientMode = AmbientMode.Flat;
+                RenderSettings.ambientLight = new Color(0.62f, 0.6f, 0.66f);
+                RenderSettings.ambientIntensity = 1f;
+                // URP lee la luz ambiente del probe (SH), no de ambientLight: se pone plano también ahí.
+                var flat = new SphericalHarmonicsL2();
+                flat.AddAmbientLight(RenderSettings.ambientLight);
+                RenderSettings.ambientProbe = flat;
+                cam.Render();
+            }
+            finally
+            {
+                foreach ((Light other, int mask) in touched)
+                    if (other != null) other.cullingMask = mask;
+                RenderSettings.sun = previousSun;
+                RenderSettings.ambientMode = previousMode;
+                RenderSettings.ambientLight = previousAmbient;
+                RenderSettings.ambientIntensity = previousIntensity;
+                RenderSettings.ambientProbe = previousProbe;
             }
         }
 
@@ -147,6 +192,54 @@ namespace Racoon.UI.HUD
             texture.SetPixels32(dst);
         }
 
+        static bool IsEffectRenderer(Renderer renderer)
+        {
+            foreach (Material material in renderer.sharedMaterials)
+            {
+                if (material == null || material.shader == null) continue;
+                string shader = material.shader.name;
+                if (shader.Contains("VFX") || shader.Contains("Particles") || shader.Contains("Smoke") ||
+                    shader.Contains("Skybox") || shader.Contains("UI"))
+                    return true;
+            }
+            return false;
+        }
+
+        // Objetos de color muy oscuro (el placeholder del Antifas es casi negro): en el HUD se leían como una silueta.
+        // Se aclaran los píxeles del objeto, conservando el tono, hasta un brillo medio mínimo. Solo en el icono.
+        const float MinIconLuminance = 0.32f;
+
+        static void LiftDarkIcon(Texture2D texture)
+        {
+            Color32[] pixels = texture.GetPixels32();
+            float sum = 0f;
+            int count = 0;
+            foreach (Color32 p in pixels)
+            {
+                if (p.a < 128) continue;
+                sum += (0.2126f * p.r + 0.7152f * p.g + 0.0722f * p.b) / 255f;
+                count++;
+            }
+            if (count == 0) return;
+            float average = sum / count;
+            if (average >= MinIconLuminance) return;
+            // Mezcla hacia un tono claro en vez de solo multiplicar: el negro puro también se aclara.
+            float lift = Mathf.Clamp01((MinIconLuminance - average) / Mathf.Max(0.01f, 1f - average));
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                Color32 p = pixels[i];
+                if (p.a == 0) continue;
+                Color c = p;
+                Color lighter = Color.Lerp(c, new Color(0.75f, 0.72f, 0.82f), lift);
+                // Conserva el tono: se multiplica también un poco el color original.
+                Color boosted = c * (1f + 3f * lift);
+                Color result = Color.Lerp(lighter, boosted, 0.5f);
+                result.a = c.a;
+                pixels[i] = result;
+            }
+            texture.SetPixels32(pixels);
+        }
+
         // Solo la malla: sin scripts, red, física ni efectos (se limpia antes de activarlo).
         static GameObject BuildModel(GameObject prefab)
         {
@@ -163,6 +256,9 @@ namespace Racoon.UI.HUD
             {
                 renderer.shadowCastingMode = ShadowCastingMode.Off;
                 if (renderer is not MeshRenderer && renderer is not SkinnedMeshRenderer) renderer.enabled = false;
+                // Las piezas de efectos que llevan algunos prefabs (sombra plana oscura, anillo de armado, humo...) no
+                // son el objeto: salían en la foto como una mancha oscura que tapaba el objeto y lo encogía.
+                else if (IsEffectRenderer(renderer)) renderer.enabled = false;
             }
             foreach (Transform t in copy.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = Layer;
             copy.transform.SetParent(null, false);

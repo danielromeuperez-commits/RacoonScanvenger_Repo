@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using Racoon.Player;
 using Unity.Cinemachine;
 using UnityEngine;
@@ -15,7 +15,7 @@ namespace Racoon.Cameras
             InsideVent
         }
 
-        [Header("C�mara y Grupo")]
+        [Header("Cámara y Grupo")]
         [SerializeField] CinemachineCamera vcam;
         [SerializeField] Transform targetGroupTransform;
 

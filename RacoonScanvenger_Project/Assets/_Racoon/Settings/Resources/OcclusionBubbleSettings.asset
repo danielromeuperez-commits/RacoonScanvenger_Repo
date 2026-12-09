@@ -15,9 +15,19 @@ MonoBehaviour:
   includedLayers:
     serializedVersion: 2
     m_Bits: 65
-  radius: 0.95
+  radius: 0.85
   edge: 0.35
-  frontMargin: 0.45
+  frontMargin: 0
   chestHeight: 0.45
+  bodyRadius: 0.35
+  sideMargin: 0.8
+  openTime: 0.18
+  closeTime: 0.3
+  closeDelay: 0.25
+  occlusionProbeRadius: 0.25
+  smallPropSize: 0.6
+  propMaxFade: 0.85
+  propFadeTime: 0.18
   rescanInterval: 3
   litBubbleShader: {fileID: 4800000, guid: e2deb07fa6d542ca9aff1b8ba18dbe92, type: 3}
+  unlitBubbleShader: {fileID: 4800000, guid: bdab59b9f5e14490a5a0c17918787232, type: 3}

@@ -96,11 +96,13 @@ public class SceneTransitionManager : MonoBehaviour
 
         yield return FadeBlack(0f, 1f, blackFadeDuration);
 
+        MuteHapticsForLoad(true);
         AsyncOperation loadOperation =
             SceneManager.LoadSceneAsync(sceneName);
 
         while (!loadOperation.isDone)
             yield return null;
+        MuteHapticsForLoad(false);
 
         if (postLoadDelay > 0f)
             yield return new WaitForSecondsRealtime(postLoadDelay);
@@ -123,11 +125,13 @@ public class SceneTransitionManager : MonoBehaviour
         // hay un pequeño parpadeo.
         SetBlackFadeAlpha(1f);
 
+        MuteHapticsForLoad(true);
         AsyncOperation loadOperation =
             SceneManager.LoadSceneAsync(sceneName);
 
         while (!loadOperation.isDone)
             yield return null;
+        MuteHapticsForLoad(false);
 
         if (postLoadDelay > 0f)
             yield return new WaitForSecondsRealtime(postLoadDelay);
@@ -146,6 +150,19 @@ public class SceneTransitionManager : MonoBehaviour
     // ============================================================
     // HELPERS
     // ============================================================
+
+    // Mientras carga la escena el mando no vibra (nada a medias de la escena anterior, ni tirones de la carga).
+    void MuteHapticsForLoad(bool muted)
+    {
+        Racoon.Feedback.Vibration.Haptics.SetMuted(this, muted);
+        if (muted)
+        {
+            Racoon.Feedback.Vibration.Haptics.StopAll();
+            Racoon.Feedback.Vibration.Haptics.Paused = false;
+        }
+    }
+
+    void OnDestroy() => Racoon.Feedback.Vibration.Haptics.SetMuted(this, false);
 
     bool CanStartTransition(string sceneName)
     {

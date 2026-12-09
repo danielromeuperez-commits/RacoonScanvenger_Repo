@@ -29,4 +29,10 @@ public class HoldInteraction
         holds.Remove(id);
         return true;
     }
+
+    /// <summary>Solo servidor. Olvida lo que llevaba mantenido <paramref name="player"/> (p. ej. le han golpeado).</summary>
+    public void Reset(PlayerController player)
+    {
+        if (player != null) holds.Remove(player.NetworkObjectId);
+    }
 }

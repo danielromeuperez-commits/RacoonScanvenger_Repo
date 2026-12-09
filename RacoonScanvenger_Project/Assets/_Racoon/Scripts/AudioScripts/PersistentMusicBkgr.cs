@@ -1,4 +1,4 @@
-using UnityEngine;
+Ôªøusing UnityEngine;
 using System.Collections;
 
 public class PersistentMusic : MonoBehaviour
@@ -6,7 +6,7 @@ public class PersistentMusic : MonoBehaviour
     private static PersistentMusic instance;
     private AudioSource audioSource;
 
-    [Header("ConfiguraciÛn de Cuenta Atr·s")]
+    [Header("Configuraci√≥n de Cuenta Atr√°s")]
     [SerializeField] private AudioClip countdownTickSfx;
     [SerializeField] private AudioClip countdownStartSfx;
 

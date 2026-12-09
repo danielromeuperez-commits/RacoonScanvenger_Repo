@@ -118,7 +118,7 @@ namespace Racoon.Events
             {
                 ending = true;
                 endedAt = Time.time;
-                GameEventAnnouncer.ClearCard(e, Racoon.UI.Localization.Loc.T("event.double.soldout"));
+                GameEventAnnouncer.ClearCard(e, Racoon.UI.Localization.Loc.T(e.Expired ? "event.double.expired" : "event.double.soldout"));
                 if (arrowAnimator != null) arrowAnimator.SetBool(ArrowVisibleId, false);
             }
         }
@@ -200,7 +200,14 @@ namespace Racoon.Events
             float time = Time.time;
 
             if (!ending && evt != null && evt.IsActive)
-                GameEventAnnouncer.SetCard(evt, Racoon.UI.Localization.Loc.T("event.double.title"), Racoon.UI.Localization.Loc.F("event.double.left", evt.Remaining), accent);
+            {
+                // «QUEDAN 7 · 32s»: recolecciones y segundos que le quedan a la oferta (si tiene límite de tiempo).
+                string count = Racoon.UI.Localization.Loc.F("event.double.left", evt.Remaining);
+                float secondsLeft = evt.SecondsLeft;
+                if (secondsLeft >= 0f)
+                    count += "  " + Racoon.UI.Localization.Loc.F("event.double.lefttime", Mathf.CeilToInt(secondsLeft));
+                GameEventAnnouncer.SetCard(evt, Racoon.UI.Localization.Loc.T("event.double.title"), count, accent);
+            }
 
             UpdateArrow();
             UpdateGlow(time);
@@ -219,7 +226,7 @@ namespace Racoon.Events
             {
                 nextPlayerSearch = Time.time + 0.5f;
                 localPlayer = null;
-                foreach (PlayerController p in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+                foreach (PlayerController p in PlayerController.All)
                     if (p.IsLocalHuman) { localPlayer = p; break; }
             }
 

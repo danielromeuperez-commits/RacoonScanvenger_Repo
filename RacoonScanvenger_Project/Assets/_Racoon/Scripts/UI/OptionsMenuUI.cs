@@ -1,4 +1,4 @@
-using TMPro;
+ï»¿using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -11,7 +11,7 @@ public class OptionsMenuUI : MonoBehaviour
     [Header("Pantalla")]
     [SerializeField] TMP_Text displayModeButtonText;
 
-    [Header("Navegación")]
+    [Header("NavegaciÃ³n")]
     [SerializeField] Selectable firstOptionsSelected;
     [SerializeField] Selectable firstMainMenuSelected;
 
@@ -24,10 +24,12 @@ public class OptionsMenuUI : MonoBehaviour
             mainPanel.SetActive(true);
 
         RefreshDisplayModeText();
+        // Opciones de vibraciÃ³n del mando (botones creados debajo del de pantalla).
+        Racoon.UI.HapticsOptionsUI.Attach(displayModeButtonText);
     }
 
     // ============================================================
-    // MENÚ DE OPCIONES
+    // MENÃš DE OPCIONES
     // ============================================================
 
     public void OpenOptions()
@@ -40,7 +42,7 @@ public class OptionsMenuUI : MonoBehaviour
 
         RefreshDisplayModeText();
 
-        // Seleccionamos el primer elemento del menú Options.
+        // Seleccionamos el primer elemento del menÃº Options.
         if (EventSystem.current != null &&
             firstOptionsSelected != null)
         {
@@ -80,7 +82,7 @@ public class OptionsMenuUI : MonoBehaviour
     {
         if (AudioManager.Instance != null)
         {
-            AudioManager.Instance.PlaySFX(23);
+            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
         }
 
         if (Screen.fullScreen)
@@ -108,7 +110,7 @@ public class OptionsMenuUI : MonoBehaviour
         if (Screen.fullScreen)
         {
             // Si actualmente estamos en pantalla completa,
-            // el botón indica lo que hará al pulsarlo.
+            // el botÃ³n indica lo que harÃ¡ al pulsarlo.
             displayModeButtonText.text =
                 Racoon.UI.Localization.Loc.T("options.display.windowed");
         }

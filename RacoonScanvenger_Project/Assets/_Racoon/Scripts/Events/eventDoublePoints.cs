@@ -21,12 +21,19 @@ public class eventDoublePoints : NetworkBehaviour, IGameEvent
     [Tooltip("Piel de color de la cinta (Verde, Amarillo o Rojo; sprites del PSD, sin teñir).")]
     [SerializeField] string colorSkin = "Verde";
 
+    [Header("Duración")]
+    [Tooltip("Segundos que dura la oferta como mucho aunque queden recolecciones (0 = sin límite de tiempo).")]
+    [SerializeField, Min(0f)] float offerDuration = 45f;
+
     // Declaradas en este orden a propósito: se replican en orden, así que cuando llega «remaining» (lo que arranca
     // los visuales) la posición y el total ya están. -1 = aún no ha empezado; 0 = se acabó; >0 = activo.
     readonly NetworkVariable<Vector3> shelfPosition = new();
     // Índice en LootPoint.All (mismo orden en todas las instancias). -1 = usar la posición.
     readonly NetworkVariable<int> shelfIndex = new(-1);
     readonly NetworkVariable<int> total = new(0);
+    // Hora de partida (GameClock) a la que caduca la oferta; 0 = sin límite. «expired»: se acabó por tiempo (no agotada).
+    readonly NetworkVariable<double> endsAt = new(0d);
+    readonly NetworkVariable<bool> expired = new(false);
     readonly NetworkVariable<int> remaining = new(-1);
 
     LootPoint serverShelf;
@@ -42,6 +49,10 @@ public class eventDoublePoints : NetworkBehaviour, IGameEvent
     public int Remaining => Mathf.Max(0, remaining.Value);
     public int Total => total.Value;
     public Vector3 ShelfPosition => shelfPosition.Value;
+    /// <summary>Segundos que le quedan a la oferta (-1 = sin límite de tiempo o no activa).</summary>
+    public float SecondsLeft => IsActive && endsAt.Value > 0d ? Mathf.Max(0f, (float)(endsAt.Value - Racoon.GameClock.Now)) : -1f;
+    /// <summary>La última oferta se acabó por tiempo (no porque se agotara).</summary>
+    public bool Expired => expired.Value;
 
     /// <summary>La estantería de la oferta en esta instancia (por índice; si no, la más cercana a la posición).</summary>
     public LootPoint Shelf
@@ -112,9 +123,21 @@ public class eventDoublePoints : NetworkBehaviour, IGameEvent
         shelfPosition.Value = serverShelf.transform.position;
         shelfIndex.Value = LootPoint.IndexOf(serverShelf);
         total.Value = serverShelf.MaxDoublePointsCollections;
+        expired.Value = false;
+        endsAt.Value = offerDuration > 0f ? Racoon.GameClock.Now + offerDuration : 0d;
         serverShelf.SetDoublePoints(true);
 
-        Debug.Log($"¡EVENTO X2 ALEATORIO! La estantería '{serverShelf.gameObject.name}' ha sido marcada.");
+        Racoon.GameLog.Log($"¡EVENTO X2 ALEATORIO! La estantería '{serverShelf.gameObject.name}' ha sido marcada.");
+    }
+
+    void Update()
+    {
+        // Servidor: la oferta caduca al pasar su tiempo aunque queden recolecciones (si no, se quedaba esperando a
+        // que alguien la vaciara y no se podía lanzar otra).
+        if (!IsServer || !IsActive || serverShelf == null || endsAt.Value <= 0d) return;
+        if (Racoon.GameClock.Now < endsAt.Value) return;
+        expired.Value = true;
+        serverShelf.SetDoublePoints(false);
     }
 
     void OnServerShelfChanged(LootPoint shelf)

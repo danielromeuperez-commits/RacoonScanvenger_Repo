@@ -54,6 +54,10 @@ public class PickupWatch : NetworkBehaviour
         if (!IsServer || consumed || player == null || !IsSpawned || player.IsCarryingMech)
             return;
 
+        // Con la bolsa llena no se coge: antes se lo quedaba sin sumar puntos y sonando hasta vender.
+        if (player.TryGetComponent(out PlayerLoot fullCheck) && fullCheck.IsBagFull)
+            return;
+
         float distance = Vector3.Distance(transform.position, player.transform.position);
         if (distance > validationDistance)
             return;

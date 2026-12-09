@@ -74,7 +74,22 @@ namespace Racoon.UI
             if (glyph != null) glyphHeight = glyph.rectTransform.sizeDelta.y;
         }
 
-        void OnDisable() => SetLocal(null);
+        readonly object hapticKey = new();
+
+        void OnEnable() => Localization.Loc.Changed += OnLanguageChanged;
+
+        void OnDisable()
+        {
+            Localization.Loc.Changed -= OnLanguageChanged;
+            Racoon.Feedback.Vibration.Haptics.ClearContinuous(hapticKey, true);
+            SetLocal(null);
+        }
+
+        // Hay glifos con texto (ESPACIO / SPACE).
+        void OnLanguageChanged()
+        {
+            if (localInput != null) OnKindChanged(localInput.ActiveKind);
+        }
 
         void SetLocal(PlayerController player)
         {
@@ -165,9 +180,21 @@ namespace Racoon.UI
             float cadence = local != null ? local.InteractRepeatCadence + Time.smoothDeltaTime * 0.5f : 0f;
             float holdTime = cadence > 0.01f ? Mathf.Ceil((serverHold - 0.001f) / cadence) * cadence : serverHold;
             holdTime = Mathf.Max(0.05f, holdTime);
+            float heldBefore = held;
             held = holding ? Mathf.Min(1f, held + Time.deltaTime / holdTime)
                 : Mathf.MoveTowards(held, 0f, Time.deltaTime * 4f);
             if (ringFill != null) ringFill.fillAmount = held;
+
+            // Círculo completado: un "tap" nítido en el mando, justo cuando el dial se cierra.
+            if (holding && local != null && heldBefore < 1f && held >= 1f)
+                Racoon.Feedback.Vibration.Haptics.Play(local, Racoon.Feedback.Vibration.HapticPresets.DialComplete, 1f, 0f, false);
+
+            // Mando: tensión que sube con el dial (más fuerte y más rápida) hasta el ka-ching de la venta.
+            if (holding && local != null)
+                Racoon.Feedback.Vibration.Haptics.SetContinuous(local, hapticKey,
+                    0.05f + 0.22f * held * held, 0.08f + 0.22f * held, 14f,
+                    pulseHz: 6f + 18f * held, pulseDuty: 0.5f, lowHz: 70f + 50f * held, highHz: 300f + 300f * held);
+            else Racoon.Feedback.Vibration.Haptics.ClearContinuous(hapticKey);
 
             if (visible) SetLabel(Localization.Loc.T(holding ? "hud.selling" : "hud.hold"));
             shown = visible;
@@ -229,7 +256,7 @@ namespace Racoon.UI
 
         static PlayerController FindLocalPlayer()
         {
-            foreach (PlayerController player in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+            foreach (PlayerController player in PlayerController.All)
                 if (player.IsLocalHuman) return player;
             return null;
         }
