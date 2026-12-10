@@ -9,6 +9,7 @@ public class MainMenu : MonoBehaviour
     [Header("Escenas")]
     [SerializeField] string gameSceneName = "SCN_Level_Polish";
     [SerializeField] string trainingSceneName = "SCN_TrainingMode";
+    [SerializeField] string singlePlayerSceneName = "SCN_Level_SinglePlayer";
 
     [Header("Selección de modo")]
     [SerializeField] GameObject mainButtons;
@@ -258,6 +259,26 @@ public class MainMenu : MonoBehaviour
         // En la escena de juego se elige: multijugador local (una pantalla) u online.
         Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Online);
         LoadGameScene();
+    }
+
+    // ===========================================================
+    // SINGLE PLAYER
+    //============================================================
+
+    public void SinglePlayer()
+    {
+        if (AudioManager.Instance != null)
+            AudioManager.Instance.PlaySFX(23);
+
+        if (SceneTransitionManager.Instance != null)
+        {
+            SceneTransitionManager.Instance
+                .LoadSceneWithDiagonalWipe(singlePlayerSceneName);
+        }
+        else
+        {
+            SceneManager.LoadScene(singlePlayerSceneName);
+        }
     }
 
     // ============================================================
