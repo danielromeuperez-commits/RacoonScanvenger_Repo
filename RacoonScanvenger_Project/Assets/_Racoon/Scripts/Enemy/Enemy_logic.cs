@@ -36,6 +36,16 @@ public class Enemy_logic : NetworkBehaviour
     [SerializeField, Range(0f, 1f)] float enemyHitDropFraction = 0.6f;
 
     // =========================================================
+    // PROPIEDADES PÚBLICAS PARA IA / SISTEMAS EXTERNOS
+    // =========================================================
+
+    public bool IsStunning => stunned;
+    public float DetectionRange => detectionRange;
+    public bool IsChasing => chasing;
+    public PlayerController Target => targetPlayer;
+    public float AttackRange => attackRange;
+
+    // =========================================================
     // COMPONENTES
     // =========================================================
 
@@ -106,43 +116,37 @@ public class Enemy_logic : NetworkBehaviour
         // SOLO EL SERVIDOR CONTROLA LA IA.
         if (!IsServer)
         {
-            // El cliente no mueve el NavMeshAgent.
-            agent.isStopped = true;
-            agent.enabled = false;
+            if (agent != null)
+            {
+                agent.isStopped = true;
+                agent.enabled = false;
+            }
 
             return;
         }
 
-        Debug.Log(
-            $"[{name}] ENEMY SPAWNED EN SERVIDOR"
-        );
+        Debug.Log($"[{name}] ENEMY SPAWNED EN SERVIDOR");
 
-        // Comprobar puntos de patrulla.
-        if (patrolPoints == null ||
-            patrolPoints.Length == 0)
+        if (patrolPoints == null || patrolPoints.Length == 0)
         {
-            Debug.LogError(
-                $"[{name}] NO TIENE PUNTOS DE PATRULLA",
-                this
-            );
-
+            Debug.LogError($"[{name}] NO TIENE PUNTOS DE PATRULLA", this);
             return;
         }
 
-        // Comprobar NavMesh.
         if (!agent.isOnNavMesh)
         {
-            Debug.LogError(
-                $"[{name}] NO ESTÁ SOBRE EL NAVMESH",
-                this
-            );
-
+            Debug.LogError($"[{name}] NO ESTÁ SOBRE EL NAVMESH", this);
             return;
         }
 
         currentPoint = 0;
-
         GoToCurrentPoint();
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        ClearTarget();
+        base.OnNetworkDespawn();
     }
 
     // =========================================================
@@ -157,105 +161,59 @@ public class Enemy_logic : NetworkBehaviour
         if (stunned)
             return;
 
-        // =====================================================
-        // BUSCAR JUGADOR MÁS CERCANO
-        // =====================================================
-
         FindClosestPlayer();
-
-        // =====================================================
-        // SI ESTAMOS ESPERANDO PARA VOLVER A PATRULLA
-        // =====================================================
 
         if (returnPatrolCoroutine != null)
         {
-            // Si un jugador vuelve a entrar en rango
-            // durante la pausa, reanudamos persecución.
             if (targetPlayer != null)
             {
-                float distanceToTarget =
-                    Vector3.Distance(
-                        transform.position,
-                        targetPlayer.transform.position
-                    );
+                float distanceToTarget = Vector3.Distance(
+                    transform.position,
+                    targetPlayer.transform.position
+                );
 
                 if (distanceToTarget <= detectionRange)
                 {
                     StopReturnToPatrol();
-
                     StartChasing();
-
                     return;
                 }
             }
 
-            // Mientras esperamos no hacemos nada más.
             return;
         }
-
-        // =====================================================
-        // NO HAY PLAYER CERCA
-        // =====================================================
 
         if (targetPlayer == null)
         {
             if (chasing)
-            {
                 StartReturnToPatrol();
-            }
             else
-            {
                 PatrolMovement();
-            }
 
             return;
         }
-
-        // =====================================================
-        // DISTANCIA AL PLAYER
-        // =====================================================
 
         float distance = Vector3.Distance(
             transform.position,
             targetPlayer.transform.position
         );
 
-        // =====================================================
-        // PLAYER DENTRO DEL RANGO
-        // =====================================================
-
-        if (!chasing &&
-            distance <= detectionRange)
+        if (!chasing && distance <= detectionRange)
         {
             StartChasing();
         }
 
-        // =====================================================
-        // PLAYER FUERA DEL RANGO
-        // =====================================================
-
-        if (chasing &&
-            distance > detectionRange)
+        if (chasing && distance > detectionRange)
         {
             StartReturnToPatrol();
-
             return;
         }
-
-        // =====================================================
-        // PERSECUCIÓN
-        // =====================================================
 
         if (chasing)
         {
             ChasePlayer(distance);
-
             return;
         }
-
-        // =====================================================
-        // PATRULLA
-        // =====================================================
 
         PatrolMovement();
     }
@@ -266,41 +224,23 @@ public class Enemy_logic : NetworkBehaviour
 
     void PatrolMovement()
     {
-        if (stunned)
+        if (stunned || chasing || returnPatrolCoroutine != null || waitingAtPoint)
             return;
 
-        if (chasing)
+        if (patrolPoints == null || patrolPoints.Length == 0)
             return;
 
-        if (returnPatrolCoroutine != null)
+        if (!CanUseAgent())
             return;
 
-        if (waitingAtPoint)
-            return;
-
-        if (patrolPoints == null ||
-            patrolPoints.Length == 0)
-            return;
-
-        if (!agent.enabled)
-            return;
-
-        if (!agent.isOnNavMesh)
-            return;
-
-        Transform point =
-            patrolPoints[currentPoint];
-
+        Transform point = patrolPoints[currentPoint];
         if (point == null)
         {
             NextPoint();
-
             return;
         }
 
-        // Comprobar si hemos llegado.
-        if (!agent.pathPending &&
-            agent.remainingDistance <= pointReachDistance)
+        if (!agent.pathPending && agent.remainingDistance <= pointReachDistance)
         {
             OnPointReached();
         }
@@ -315,23 +255,19 @@ public class Enemy_logic : NetworkBehaviour
         if (!IsServer)
             return;
 
-        // Cancelar pausa de vuelta a patrulla.
         if (returnPatrolCoroutine != null)
         {
             StopCoroutine(returnPatrolCoroutine);
-
             returnPatrolCoroutine = null;
         }
 
-        if (patrolPoints == null ||
-            patrolPoints.Length == 0)
+        if (patrolPoints == null || patrolPoints.Length == 0)
             return;
 
         if (patrolPoints[currentPoint] == null)
             return;
 
-        if (!agent.enabled ||
-            !agent.isOnNavMesh)
+        if (!CanUseAgent())
             return;
 
         waitingAtPoint = false;
@@ -339,14 +275,9 @@ public class Enemy_logic : NetworkBehaviour
         agent.isStopped = false;
         agent.speed = patrolSpeed;
         agent.stoppingDistance = 0.1f;
+        agent.SetDestination(patrolPoints[currentPoint].position);
 
-        agent.SetDestination(
-            patrolPoints[currentPoint].position
-        );
-
-        Debug.Log(
-            $"[{name}] → PUNTO {currentPoint}"
-        );
+        Debug.Log($"[{name}] → PUNTO {currentPoint}");
     }
 
     // =========================================================
@@ -358,32 +289,16 @@ public class Enemy_logic : NetworkBehaviour
         if (waitingAtPoint)
             return;
 
-        PatrolPoint patrolPoint =
-            patrolPoints[currentPoint]
-                .GetComponent<PatrolPoint>();
+        PatrolPoint patrolPoint = patrolPoints[currentPoint].GetComponent<PatrolPoint>();
 
-        // -----------------------------------------------------
-        // PUNTO NORMAL
-        // -----------------------------------------------------
-
-        if (patrolPoint == null ||
-            !patrolPoint.isKeyPoint)
+        if (patrolPoint == null || !patrolPoint.isKeyPoint)
         {
             NextPoint();
-
             return;
         }
 
-        // -----------------------------------------------------
-        // PUNTO CLAVE
-        // -----------------------------------------------------
-
-        waitCoroutine =
-            StartCoroutine(
-                WaitAtKeyPoint(
-                    patrolPoint.waitTime
-                )
-            );
+        float waitTime = patrolPoint.waitTime > 0f ? patrolPoint.waitTime : keyPointWaitTime;
+        waitCoroutine = StartCoroutine(WaitAtKeyPoint(waitTime));
     }
 
     // =========================================================
@@ -393,46 +308,36 @@ public class Enemy_logic : NetworkBehaviour
     IEnumerator WaitAtKeyPoint(float waitTime)
     {
         waitingAtPoint = true;
-
         StopEnemy();
 
-        Debug.Log(
-            $"[{name}] PUNTO CLAVE → ESPERANDO {waitTime} SEGUNDOS"
-        );
+        Debug.Log($"[{name}] PUNTO CLAVE → ESPERANDO {waitTime} SEGUNDOS");
 
         float timer = 0f;
 
         while (timer < waitTime)
         {
-            // Comprobar si hay un jugador cerca.
-            if (targetPlayer != null &&
-                !stunned)
+            if (targetPlayer != null && !stunned)
             {
-                float distance =
-                    Vector3.Distance(
-                        transform.position,
-                        targetPlayer.transform.position
-                    );
+                float distance = Vector3.Distance(
+                    transform.position,
+                    targetPlayer.transform.position
+                );
 
                 if (distance <= detectionRange)
                 {
                     waitingAtPoint = false;
                     waitCoroutine = null;
-
                     StartChasing();
-
                     yield break;
                 }
             }
 
             timer += Time.deltaTime;
-
             yield return null;
         }
 
         waitingAtPoint = false;
         waitCoroutine = null;
-
         NextPoint();
     }
 
@@ -442,14 +347,10 @@ public class Enemy_logic : NetworkBehaviour
 
     void NextPoint()
     {
-        if (!IsServer)
+        if (!IsServer || patrolPoints == null || patrolPoints.Length == 0)
             return;
 
-        currentPoint++;
-
-        if (currentPoint >= patrolPoints.Length)
-            currentPoint = 0;
-
+        currentPoint = (currentPoint + 1) % patrolPoints.Length;
         GoToCurrentPoint();
     }
 
@@ -459,40 +360,31 @@ public class Enemy_logic : NetworkBehaviour
 
     void StartChasing()
     {
-        if (!IsServer)
+        if (!IsServer || stunned || targetPlayer == null)
             return;
 
-        if (stunned)
-            return;
-
-        if (targetPlayer == null)
-            return;
-
-        // Cancelar espera en punto clave.
         if (waitCoroutine != null)
         {
             StopCoroutine(waitCoroutine);
-
             waitCoroutine = null;
         }
 
-        // Cancelar pausa de vuelta a patrulla.
         if (returnPatrolCoroutine != null)
         {
             StopCoroutine(returnPatrolCoroutine);
-
             returnPatrolCoroutine = null;
         }
 
         chasing = true;
         waitingAtPoint = false;
 
-        agent.isStopped = false;
-        agent.speed = chaseSpeed;
+        if (CanUseAgent())
+        {
+            agent.isStopped = false;
+            agent.speed = chaseSpeed;
+        }
 
-        Debug.Log(
-            $"[{name}] PLAYER DETECTADO → PERSIGUIENDO A {targetPlayer.name}"
-        );
+        Debug.Log($"[{name}] PLAYER DETECTADO → PERSIGUIENDO A {targetPlayer.name}");
     }
 
     // =========================================================
@@ -501,21 +393,11 @@ public class Enemy_logic : NetworkBehaviour
 
     void StartReturnToPatrol()
     {
-        if (!IsServer)
-            return;
-
-        if (stunned)
-            return;
-
-        if (returnPatrolCoroutine != null)
+        if (!IsServer || stunned || returnPatrolCoroutine != null)
             return;
 
         chasing = false;
-
-        returnPatrolCoroutine =
-            StartCoroutine(
-                ReturnToPatrolAfterDelay()
-            );
+        returnPatrolCoroutine = StartCoroutine(ReturnToPatrolAfterDelay());
     }
 
     // =========================================================
@@ -524,13 +406,7 @@ public class Enemy_logic : NetworkBehaviour
 
     IEnumerator ReturnToPatrolAfterDelay()
     {
-        Debug.Log(
-            $"[{name}] PLAYER FUERA DE RANGO → ESPERANDO {returnToPatrolDelay} SEGUNDOS"
-        );
-
-        // -----------------------------------------------------
-        // PARAR ENEMIGO
-        // -----------------------------------------------------
+        Debug.Log($"[{name}] PLAYER FUERA DE RANGO → ESPERANDO {returnToPatrolDelay} SEGUNDOS");
 
         StopEnemy();
 
@@ -541,49 +417,32 @@ public class Enemy_logic : NetworkBehaviour
             if (stunned)
                 yield break;
 
-            // Buscar si algún jugador ha vuelto
-            // a entrar dentro del rango.
             FindClosestPlayer();
 
             if (targetPlayer != null)
             {
-                float distance =
-                    Vector3.Distance(
-                        transform.position,
-                        targetPlayer.transform.position
-                    );
+                float distance = Vector3.Distance(
+                    transform.position,
+                    targetPlayer.transform.position
+                );
 
                 if (distance <= detectionRange)
                 {
-                    Debug.Log(
-                        $"[{name}] PLAYER VOLVIÓ DURANTE LA PAUSA → PERSIGUIENDO"
-                    );
-
+                    Debug.Log($"[{name}] PLAYER VOLVIÓ DURANTE LA PAUSA → PERSIGUIENDO");
                     returnPatrolCoroutine = null;
-
                     StartChasing();
-
                     yield break;
                 }
             }
 
             timer += Time.deltaTime;
-
             yield return null;
         }
 
-        // -----------------------------------------------------
-        // FIN DE LA PAUSA
-        // -----------------------------------------------------
-
         returnPatrolCoroutine = null;
-
         chasing = false;
 
-        Debug.Log(
-            $"[{name}] PAUSA TERMINADA → VUELVE A PATRULLAR"
-        );
-
+        Debug.Log($"[{name}] PAUSA TERMINADA → VUELVE A PATRULLAR");
         GoToCurrentPoint();
     }
 
@@ -596,15 +455,10 @@ public class Enemy_logic : NetworkBehaviour
         if (returnPatrolCoroutine == null)
             return;
 
-        StopCoroutine(
-            returnPatrolCoroutine
-        );
-
+        StopCoroutine(returnPatrolCoroutine);
         returnPatrolCoroutine = null;
 
-        Debug.Log(
-            $"[{name}] PAUSA DE VUELTA A PATRULLA CANCELADA"
-        );
+        Debug.Log($"[{name}] PAUSA DE VUELTA A PATRULLA CANCELADA");
     }
 
     // =========================================================
@@ -613,52 +467,42 @@ public class Enemy_logic : NetworkBehaviour
 
     void ChasePlayer(float distance)
     {
-        if (!IsServer)
+        if (!IsServer || targetPlayer == null || !CanUseAgent())
             return;
-
-        if (targetPlayer == null)
-            return;
-
-        if (!agent.enabled ||
-            !agent.isOnNavMesh)
-            return;
-
-        // =====================================================
-        // ATAQUE
-        // =====================================================
 
         if (distance <= attackRange)
         {
             StopEnemy();
-
             TryStun();
-
             return;
         }
 
-        // =====================================================
-        // PERSEGUIR
-        // =====================================================
-
         agent.isStopped = false;
         agent.speed = chaseSpeed;
-
-        agent.SetDestination(
-            targetPlayer.transform.position
-        );
+        agent.SetDestination(targetPlayer.transform.position);
     }
 
     // =========================================================
-    // PARAR ENEMIGO
+    // PARAR ENEMIGO / UTILIDADES NAVMESH
     // =========================================================
+
+    bool CanUseAgent() => agent != null && agent.enabled && agent.isOnNavMesh;
 
     void StopEnemy()
     {
-        if (!agent.enabled)
+        if (!CanUseAgent())
             return;
 
         agent.isStopped = true;
         agent.velocity = Vector3.zero;
+    }
+
+    void ClearTarget()
+    {
+        targetPlayer = null;
+        targetInput = null;
+        targetRigidbody = null;
+        targetLoot = null;
     }
 
     // =========================================================
@@ -667,41 +511,29 @@ public class Enemy_logic : NetworkBehaviour
 
     void FindClosestPlayer()
     {
-        if (!IsServer)
-            return;
-
-        if (NetworkManager.Singleton == null)
+        if (!IsServer || NetworkManager.Singleton == null)
             return;
 
         PlayerController closestPlayer = null;
-
         float closestDistance = detectionRange;
 
-        foreach (
-            var client
-            in NetworkManager.Singleton.ConnectedClientsList)
+        foreach (var client in NetworkManager.Singleton.ConnectedClientsList)
         {
             if (client.PlayerObject == null)
                 continue;
 
-            PlayerController player =
-                client.PlayerObject
-                    .GetComponent<PlayerController>();
-
-            if (player == null)
+            PlayerController player = client.PlayerObject.GetComponent<PlayerController>();
+            if (player == null || !player.IsSpawned || !player.gameObject.activeInHierarchy)
                 continue;
 
-            float distance =
-                Vector3.Distance(
-                    transform.position,
-                    player.transform.position
-                );
+            float distance = Vector3.Distance(
+                transform.position,
+                player.transform.position
+            );
 
-            // Solo jugadores dentro del rango.
             if (distance > detectionRange)
                 continue;
 
-            // Buscar el más cercano.
             if (distance < closestDistance)
             {
                 closestDistance = distance;
@@ -709,40 +541,20 @@ public class Enemy_logic : NetworkBehaviour
             }
         }
 
-        // =====================================================
-        // NO HAY NINGÚN PLAYER CERCA
-        // =====================================================
-
         if (closestPlayer == null)
         {
-            targetPlayer = null;
-            targetInput = null;
-            targetRigidbody = null;
-            targetLoot = null;
-
+            ClearTarget();
             return;
         }
-
-        // =====================================================
-        // CAMBIÓ EL OBJETIVO
-        // =====================================================
 
         if (targetPlayer != closestPlayer)
         {
             targetPlayer = closestPlayer;
+            targetInput = closestPlayer.GetComponent<PlayerInputHandler>();
+            targetRigidbody = closestPlayer.GetComponent<Rigidbody>();
+            targetLoot = closestPlayer.GetComponent<PlayerLoot>();
 
-            targetInput =
-                closestPlayer.GetComponent<PlayerInputHandler>();
-
-            targetRigidbody =
-                closestPlayer.GetComponent<Rigidbody>();
-
-            targetLoot =
-                closestPlayer.GetComponent<PlayerLoot>();
-
-            Debug.Log(
-                $"[{name}] OBJETIVO → {closestPlayer.name}"
-            );
+            Debug.Log($"[{name}] OBJETIVO → {closestPlayer.name}");
         }
     }
 
@@ -752,17 +564,10 @@ public class Enemy_logic : NetworkBehaviour
 
     void TryStun()
     {
-        if (!IsServer)
+        if (!IsServer || targetPlayer == null || stunned)
             return;
 
-        if (targetPlayer == null)
-            return;
-
-        if (stunned)
-            return;
-
-        if (Time.time <
-            lastStunTime + stunCooldown)
+        if (Time.time < lastStunTime + stunCooldown)
             return;
 
         lastStunTime = Time.time;
@@ -772,10 +577,7 @@ public class Enemy_logic : NetworkBehaviour
             StopCoroutine(stunCoroutine);
         }
 
-        stunCoroutine =
-            StartCoroutine(
-                StunPlayer()
-            );
+        stunCoroutine = StartCoroutine(StunPlayer());
     }
 
     // =========================================================
@@ -795,25 +597,15 @@ public class Enemy_logic : NetworkBehaviour
         stunned = true;
         chasing = false;
 
-        // Cancelar pausa de vuelta a patrulla.
         if (returnPatrolCoroutine != null)
         {
-            StopCoroutine(
-                returnPatrolCoroutine
-            );
-
+            StopCoroutine(returnPatrolCoroutine);
             returnPatrolCoroutine = null;
         }
 
         StopEnemy();
 
-        Debug.Log(
-            $"[{name}] STUN → {hitPlayer.name}"
-        );
-
-        // =====================================================
-        // SOLTAR LOOT AL GOLPEAR
-        // =====================================================
+        Debug.Log($"[{name}] STUN → {hitPlayer.name}");
 
         if (dropLootOnHit && hitLoot != null)
         {
@@ -826,87 +618,46 @@ public class Enemy_logic : NetworkBehaviour
             hitLoot.ServerDropLoot(away.normalized, enemyHitDropFraction);
         }
 
-        // =====================================================
-        // PARAR PLAYER
-        // =====================================================
-
         if (hitRigidbody != null)
         {
-            Vector3 velocity =
-                hitRigidbody.linearVelocity;
-
-            hitRigidbody.linearVelocity =
-                new Vector3(
-                    0f,
-                    velocity.y,
-                    0f
-                );
-
-            hitRigidbody.angularVelocity =
-                Vector3.zero;
+            Vector3 velocity = hitRigidbody.linearVelocity;
+            hitRigidbody.linearVelocity = new Vector3(0f, velocity.y, 0f);
+            hitRigidbody.angularVelocity = Vector3.zero;
         }
-
-        // =====================================================
-        // DESACTIVAR INPUT
-        // =====================================================
 
         if (hitInput != null)
         {
             hitInput.SetInputEnabled(false);
         }
 
-        // =====================================================
-        // ESPERAR STUN
-        // =====================================================
-
-        yield return new WaitForSeconds(
-            stunDuration
-        );
-
-        // =====================================================
-        // DEVOLVER INPUT
-        // =====================================================
+        yield return new WaitForSeconds(stunDuration);
 
         if (hitInput != null)
         {
-            hitInput.SetInputEnabled(
-                hitPlayer != null &&
-                hitPlayer.IsOwner
-            );
+            hitInput.SetInputEnabled(hitPlayer != null && hitPlayer.IsOwner);
         }
 
         stunned = false;
         stunCoroutine = null;
 
-        // =====================================================
-        // COMPROBAR RANGO
-        // =====================================================
-
         FindClosestPlayer();
 
         if (targetPlayer != null)
         {
-            float distance =
-                Vector3.Distance(
-                    transform.position,
-                    targetPlayer.transform.position
-                );
+            float distance = Vector3.Distance(
+                transform.position,
+                targetPlayer.transform.position
+            );
 
             if (distance <= detectionRange)
             {
                 StartChasing();
-
-                Debug.Log(
-                    $"[{name}] STUN TERMINADO → SIGUE PERSIGUIENDO"
-                );
+                Debug.Log($"[{name}] STUN TERMINADO → SIGUE PERSIGUIENDO");
             }
             else
             {
                 StartReturnToPatrol();
-
-                Debug.Log(
-                    $"[{name}] STUN TERMINADO → PAUSA → PATRULLA"
-                );
+                Debug.Log($"[{name}] STUN TERMINADO → PAUSA → PATRULLA");
             }
         }
         else
@@ -921,20 +672,10 @@ public class Enemy_logic : NetworkBehaviour
 
     void OnDrawGizmosSelected()
     {
-        // Rango de detección.
         Gizmos.color = Color.yellow;
+        Gizmos.DrawWireSphere(transform.position, detectionRange);
 
-        Gizmos.DrawWireSphere(
-            transform.position,
-            detectionRange
-        );
-
-        // Rango de ataque.
         Gizmos.color = Color.red;
-
-        Gizmos.DrawWireSphere(
-            transform.position,
-            attackRange
-        );
+        Gizmos.DrawWireSphere(transform.position, attackRange);
     }
 }
