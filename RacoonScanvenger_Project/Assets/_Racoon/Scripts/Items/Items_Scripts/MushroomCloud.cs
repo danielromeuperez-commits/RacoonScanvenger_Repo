@@ -128,6 +128,7 @@ namespace Racoon.Items
             PlayerController touched = collision.collider.GetComponentInParent<PlayerController>();
             if (touched != null && touched == thrower && Time.time - launchTime < ThrowerGraceTime) return;
 
+
             // Contra un jugador o una pared revienta como siempre. Encima de un mueble (estantería, puesto...) no: da
             // saltitos en la misma dirección hasta llegar al suelo y revienta allí, donde la nube alcanza a la gente.
             if (collision.collider.GetComponentInParent<PlayerController>() == null)

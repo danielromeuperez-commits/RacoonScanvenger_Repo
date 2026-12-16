@@ -9,6 +9,10 @@ public class MainMenu : MonoBehaviour
     [Header("Escenas")]
     [SerializeField] string gameSceneName = "SCN_Level_Polish";
     [SerializeField] string trainingSceneName = "SCN_TrainingMode";
+    [SerializeField] string singlePlayerSceneName = "SCN_Level_SinglePlayer";
+
+    [Header("Pantalla de carga")]
+    [SerializeField] LoadingScreen loadingScreen;
 
     [Header("Selección de modo")]
     [SerializeField] GameObject mainButtons;
@@ -260,6 +264,18 @@ public class MainMenu : MonoBehaviour
         LoadGameScene();
     }
 
+    // ===========================================================
+    // SINGLE PLAYER
+    // ============================================================
+
+    public void SinglePlayer()
+    {
+        if (AudioManager.Instance != null)
+            AudioManager.Instance.PlaySFX(23);
+
+        NavigateToScene(singlePlayerSceneName);
+    }
+
     // ============================================================
     // UN JUGADOR (contra la IA)
     // ============================================================
@@ -279,15 +295,7 @@ public class MainMenu : MonoBehaviour
 
     void LoadGameScene()
     {
-        if (SceneTransitionManager.Instance != null)
-        {
-            SceneTransitionManager.Instance
-                .LoadSceneWithDiagonalWipe(gameSceneName);
-        }
-        else
-        {
-            SceneManager.LoadScene(gameSceneName);
-        }
+        NavigateToScene(gameSceneName);
     }
 
     // ============================================================
@@ -302,14 +310,27 @@ public class MainMenu : MonoBehaviour
         // La escena de entrenamiento abre directamente la selección de personaje (un jugador, sin IA ni reloj).
         Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Training);
 
-        if (SceneTransitionManager.Instance != null)
+        NavigateToScene(trainingSceneName);
+    }
+
+    // ============================================================
+    // NAVEGACIÓN DE ESCENA
+    // ============================================================
+
+    void NavigateToScene(string sceneName)
+    {
+        if (loadingScreen != null)
+        {
+            loadingScreen.StartLoad(sceneName);
+        }
+        else if (SceneTransitionManager.Instance != null)
         {
             SceneTransitionManager.Instance
-                .LoadSceneWithDiagonalWipe(trainingSceneName);
+                .LoadSceneWithDiagonalWipe(sceneName);
         }
         else
         {
-            SceneManager.LoadScene(trainingSceneName);
+            SceneManager.LoadScene(sceneName);
         }
     }
 
