@@ -113,6 +113,7 @@ namespace Racoon.UI.HUD
                     return null;
                 }
 
+
                 LiftDarkIcon(pixels);   // antes del contorno: la tinta no cuenta como objeto
                 AddOutline(pixels);
                 pixels.Apply(true, false);
@@ -238,6 +239,7 @@ namespace Racoon.UI.HUD
             }
             return count < 40 || sum / count < 0.06f;
         }
+
 
 
         // Objetos de color muy oscuro (el placeholder del Antifas es casi negro): en el HUD se leían como una silueta.
