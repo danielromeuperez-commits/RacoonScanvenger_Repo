@@ -18,7 +18,10 @@ MonoBehaviour:
   rarityColor: {r: 0.65, g: 0.4, b: 1, a: 1}
   boxWeightLeader: 0
   boxWeightLast: 2
-  boxMinBehindLeader: 0.5
+  boxMinBehindLeader: 0
+  boxMinPointsBehindLeader: 250
+  boxOnlyForLast: 1
+  boxOnePerMatch: 0
   effect:
     rid: 5424568773737185282
   useSfx:

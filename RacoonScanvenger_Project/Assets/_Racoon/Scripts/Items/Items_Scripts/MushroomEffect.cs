@@ -7,7 +7,7 @@ namespace Racoon.Items
     /// <summary>
     /// Hongo. Se lanza en arco igual que el plátano (mismo apuntado: toque = autoapuntado, mantener = a mano) y al
     /// tocar el suelo o a un jugador revienta en una nube tóxica (MushroomCloud). Quien esté dentro tiene los controles
-    /// de movimiento invertidos mientras siga dentro y unos segundos más. A quien lo lanza no le afecta.
+    /// de movimiento invertidos mientras siga dentro y unos segundos más. También a quien lo lanza.
     /// El prefab va en el campo heredado «Banana Prefab»: PF_MushroomBomb.
     /// </summary>
     [Serializable]

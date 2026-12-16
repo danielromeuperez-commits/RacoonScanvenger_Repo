@@ -28,6 +28,13 @@ namespace Racoon.Items
         [Tooltip("Solo sale si quien abre la caja va al menos este tanto por detrás del líder en puntos " +
                  "(0,5 = tiene la mitad o menos de los puntos del primero). 0 = sale siempre. Antifas: solo con mucha desventaja.")]
         [Range(0f, 1f)] public float boxMinBehindLeader = 0f;
+        [Tooltip("Solo sale si quien abre la caja tiene al menos estos puntos MENOS que el líder (puntos que tendría si " +
+                 "vendiera). 0 = sin mínimo. Antifas: 250.")]
+        [Min(0)] public int boxMinPointsBehindLeader = 0;
+        [Tooltip("Solo sale a quien va ÚLTIMO en puntos (nadie tiene menos que él). Antifas.")]
+        public bool boxOnlyForLast;
+        [Tooltip("Solo puede haber uno en toda la partida: no sale si ya hay otro en algún inventario o en uso. Palomitas.")]
+        public bool boxOnePerMatch;
 
         [Tooltip("Qué hace el objeto al usarse.")]
         [SerializeReference, SubclassSelector] ItemEffect effect;
@@ -52,6 +59,17 @@ namespace Racoon.Items
         /// </summary>
         public float BoxWeight(float positionFromLeader, float behindLeader) =>
             boxMinBehindLeader > 0f && behindLeader < boxMinBehindLeader ? 0f : BoxWeight(positionFromLeader);
+
+        /// <summary>
+        /// Igual, con las reglas absolutas: <paramref name="pointsBehindLeader"/> = puntos que le saca el líder;
+        /// <paramref name="isLast"/> = nadie tiene menos puntos que él (y hay rivales).
+        /// </summary>
+        public float BoxWeight(float positionFromLeader, float behindLeader, int pointsBehindLeader, bool isLast)
+        {
+            if (boxMinPointsBehindLeader > 0 && pointsBehindLeader < boxMinPointsBehindLeader) return 0f;
+            if (boxOnlyForLast && !isLast) return 0f;
+            return BoxWeight(positionFromLeader, behindLeader);
+        }
 
         /// <summary>
         /// Se ejecuta SOLO en el servidor cuando el jugador usa el objeto.

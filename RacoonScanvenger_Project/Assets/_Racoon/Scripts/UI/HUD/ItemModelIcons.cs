@@ -19,14 +19,27 @@ namespace Racoon.UI.HUD
         static readonly Color32 Ink = new(75, 67, 102, 255);    // tinta del HUD (#4b4366)
         static readonly Vector3 StudioPosition = new(0f, -900f, 0f);
         static readonly Dictionary<ItemData, Sprite> cache = new();
+        static readonly Dictionary<ItemData, int> failures = new();
+        static readonly Dictionary<ItemData, float> retryAt = new();   // fotos fallidas: no repetir cada frame
 
         /// <summary>Icono del objeto (del modelo si lo tiene; si no, su sprite). Null si no tiene ninguno.</summary>
         public static Sprite Get(ItemData item)
         {
             if (item == null) return null;
             if (cache.TryGetValue(item, out Sprite sprite) && sprite != null) return sprite;
+            if (retryAt.TryGetValue(item, out float retry) && Time.unscaledTime < retry) return item.icon;
             sprite = item.heldVisualPrefab != null ? Render(item.heldVisualPrefab, item.name) : null;
-            if (sprite == null) sprite = item.icon;
+            if (sprite == null)
+            {
+                // Foto fallida (salió casi negra o vacía): se usa el sprite y se vuelve a intentar más tarde, sin
+                // guardar la mala en caché (antes se quedaba como silueta negra toda la partida).
+                failures.TryGetValue(item, out int failed);
+                failures[item] = ++failed;
+                // Tres intentos; si sigue saliendo mal, se queda con su sprite
+                if (item.heldVisualPrefab != null && failed < 3) retryAt[item] = Time.unscaledTime + 1f;
+                else { cache[item] = item.icon; retryAt[item] = float.MaxValue; }
+                return item.icon;
+            }
             cache[item] = sprite;
             return sprite;
         }
@@ -93,10 +106,15 @@ namespace Racoon.UI.HUD
                 RenderTexture.active = texture;
                 var pixels = new Texture2D(Size, Size, TextureFormat.RGBA32, true) { name = "Icono " + name };
                 pixels.ReadPixels(new Rect(0, 0, Size, Size), 0, 0);
+                RenderTexture.active = previous;
+                if (LooksFailed(pixels))
+                {
+                    Object.Destroy(pixels);
+                    return null;
+                }
                 LiftDarkIcon(pixels);   // antes del contorno: la tinta no cuenta como objeto
                 AddOutline(pixels);
                 pixels.Apply(true, false);
-                RenderTexture.active = previous;
                 return Sprite.Create(pixels, new Rect(0, 0, Size, Size), new Vector2(0.5f, 0.5f), 100f);
             }
             finally
@@ -203,6 +221,21 @@ namespace Racoon.UI.HUD
                     return true;
             }
             return false;
+        }
+
+        // Foto sin objeto o prácticamente negra (la luz del estudio no le llegó): no vale como icono.
+        static bool LooksFailed(Texture2D texture)
+        {
+            Color32[] pixels = texture.GetPixels32();
+            float sum = 0f;
+            int count = 0;
+            foreach (Color32 p in pixels)
+            {
+                if (p.a < 128) continue;
+                sum += (0.2126f * p.r + 0.7152f * p.g + 0.0722f * p.b) / 255f;
+                count++;
+            }
+            return count < 40 || sum / count < 0.06f;
         }
 
         // Objetos de color muy oscuro (el placeholder del Antifas es casi negro): en el HUD se leían como una silueta.

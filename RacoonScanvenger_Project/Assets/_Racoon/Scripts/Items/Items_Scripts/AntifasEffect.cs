@@ -6,8 +6,8 @@ using UnityEngine;
 namespace Racoon.Items
 {
     /// <summary>
-    /// Antifas (gafas/antifaz de ladrón). Solo sale en las Item Box yendo muy por detrás del líder
-    /// (ItemData.boxMinBehindLeader). Al usarlo te vuelves invisible unos segundos (AntifasCloak); si mientras dura
+    /// Antifas (gafas/antifaz de ladrón). Solo sale en las Item Box a quien va último y al menos 250 puntos por detrás del líder
+    /// (ItemData.boxMinPointsBehindLeader / boxOnlyForLast). Al usarlo te vuelves invisible unos segundos (AntifasCloak); si mientras dura
     /// vuelves a pulsar el botón de objeto con un rival cerca, le robas parte de sus puntos totales (los ya vendidos) y reapareces.
     /// </summary>
     [Serializable]

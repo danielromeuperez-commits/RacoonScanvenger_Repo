@@ -55,6 +55,9 @@ namespace Racoon.Player
         // Peso actual que lleva el jugador.
         readonly NetworkVariable<float> carriedWeight = new(0f);
 
+        // Objetos (productos) que lleva en la bolsa: el número grande del anillo de la bolsa.
+        readonly NetworkVariable<int> bagItems = new(0);
+
         public event Action LootChanged;
         /// <summary>Solo en el dueño. Ha intentado saquear con la bolsa llena.</summary>
         public event Action BagFullRejected;
@@ -67,6 +70,8 @@ namespace Racoon.Player
 
         public int BankedPoints => bankedPoints.Value;
         public int PendingPoints => pendingPoints.Value;
+        /// <summary>Objetos que lleva en la bolsa sin vender.</summary>
+        public int BagItemCount => bagItems.Value;
         public float CarriedWeight => carriedWeight.Value;
         public int BagCapacity => bagCapacity;
         public int FullWeightPoints => fullWeightPoints;
@@ -110,6 +115,7 @@ namespace Racoon.Player
             bankedPoints.OnValueChanged += OnBankedPointsChanged;
             pendingPoints.OnValueChanged += OnPendingPointsChanged;
             carriedWeight.OnValueChanged += OnWeightChanged;
+            bagItems.OnValueChanged += OnBagItemsChanged;
 
             hud = FindFirstObjectByType<MatchHUD>();
 
@@ -124,6 +130,7 @@ namespace Racoon.Player
             bankedPoints.OnValueChanged -= OnBankedPointsChanged;
             pendingPoints.OnValueChanged -= OnPendingPointsChanged;
             carriedWeight.OnValueChanged -= OnWeightChanged;
+            bagItems.OnValueChanged -= OnBagItemsChanged;
 
             if (hud != null)
                 hud.UnregisterPlayer(this);
@@ -152,6 +159,18 @@ namespace Racoon.Player
         void OnWeightChanged(float _, float __)
         {
             LootChanged?.Invoke();
+        }
+
+        void OnBagItemsChanged(int _, int __)
+        {
+            LootChanged?.Invoke();
+        }
+
+        // Solo servidor: el número de objetos replicado sigue a la lista de la bolsa.
+        void ServerSyncItemCount()
+        {
+            int count = pendingPoints.Value > 0 ? bag.Count : 0;
+            if (bagItems.Value != count) bagItems.Value = count;
         }
 
         /// <summary>
@@ -201,6 +220,7 @@ namespace Racoon.Player
             pendingPoints.Value += accepted;
             carriedWeight.Value += weight * accepted / points;
             bag.Add(new BagEntry { kind = kind, points = accepted });
+            ServerSyncItemCount();
             return accepted;
         }
 
@@ -271,6 +291,7 @@ namespace Racoon.Player
             SoldRpc(sold);
             carriedWeight.Value = 0f;
             bag.Clear();
+            ServerSyncItemCount();
 
             // Se entrega también el objeto mecánico que llevara (extintor, despertador): deja de sonar y se va.
             if (TryGetComponent(out PlayerController controller))
@@ -319,6 +340,7 @@ namespace Racoon.Player
 
             pendingPoints.Value -= points;
             carriedWeight.Value = Mathf.Max(0f, carriedWeight.Value - weight);
+            ServerSyncItemCount();
 
             direction.y = 0f;
             if (direction.sqrMagnitude < 0.0001f) direction = -transform.forward;

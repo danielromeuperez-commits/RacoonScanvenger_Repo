@@ -79,7 +79,7 @@ namespace Racoon.UI.HUD
         Vector3 rouletteIconRest = Vector3.one;
         Color rouletteIconColor = Color.white;
         bool skipRoulette;
-        static readonly Color RouletteSilhouette = new(.12f, .1f, .2f, 1f);
+        static readonly Color RouletteSilhouette = Color.white;   // la ruleta enseña los objetos con su color (nunca siluetas negras)
         static readonly Color IconRestColor = Color.white;   // color de los iconos de objeto en el prefab
 
         /// <summary>La ruleta de ítems se ha parado (también si se ha saltado). Para vibrar el mando, etc.</summary>
@@ -1098,7 +1098,7 @@ namespace Racoon.UI.HUD
                 // El color de reposo es siempre el del prefab: si se copiara el actual y una ruleta anterior se hubiera
                 // cortado a medias (panel desactivado), se guardaría la silueta y el icono se quedaría negro.
                 rouletteIconColor = IconRestColor;
-                // Mientras gira solo se ven siluetas: el objeto se descubre al pararse
+                // Mientras gira se ven los objetos con su color: el que toca se descubre al pararse
                 icon.color = RouletteSilhouette;
                 int k = Random.Range(0, pool.Count);
                 float start = Now, next = Now, lastTick = -99f;

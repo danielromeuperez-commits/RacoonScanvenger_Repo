@@ -333,7 +333,7 @@ namespace Racoon.Items
             return false;
         }
 
-        // Sin repetidos: no salen los objetos que el jugador ya lleva.
+        // Sin repetidos: no salen los objetos que el jugador ya lleva. Ni los de «uno por partida» si ya hay uno.
         ItemData GetRandomItem(PlayerController player)
         {
             if (possibleItems == null || possibleItems.Length == 0)
@@ -341,14 +341,15 @@ namespace Racoon.Items
 
             float position = PositionFromLeader(player);
             float behind = BehindLeader(player);
+            PointsStanding(player, out int pointsBehind, out bool isLast);
             float total = 0f;
             PlayerInventory inventory = player.Inventory;
 
+            float Weight(ItemData item) =>
+                CanGive(item, inventory) ? item.BoxWeight(position, behind, pointsBehind, isLast) : 0f;
+
             foreach (ItemData item in possibleItems)
-            {
-                if (CanGive(item, inventory))
-                    total += item.BoxWeight(position, behind);
-            }
+                total += Weight(item);
 
             if (total <= 0f)
                 return null;
@@ -357,10 +358,11 @@ namespace Racoon.Items
 
             foreach (ItemData item in possibleItems)
             {
-                if (!CanGive(item, inventory))
+                float weight = Weight(item);
+                if (weight <= 0f)
                     continue;
 
-                pick -= item.BoxWeight(position, behind);
+                pick -= weight;
 
                 if (pick <= 0f)
                     return item;
@@ -369,7 +371,7 @@ namespace Racoon.Items
             // Por redondeo: el último válido.
             for (int i = possibleItems.Length - 1; i >= 0; i--)
             {
-                if (CanGive(possibleItems[i], inventory) && possibleItems[i].BoxWeight(position, behind) > 0f)
+                if (Weight(possibleItems[i]) > 0f)
                     return possibleItems[i];
             }
 
@@ -377,7 +379,55 @@ namespace Racoon.Items
         }
 
         static bool CanGive(ItemData item, PlayerInventory inventory) =>
-            item != null && !inventory.Contains(item) && IsEnabledInThisMode(item);
+            item != null && !inventory.Contains(item) && IsEnabledInThisMode(item) &&
+            !(item.boxOnePerMatch && IsInPlay(item));
+
+        /// <summary>
+        /// Solo servidor. Si ya hay uno de estos en la partida: en el inventario de alguien o en uso
+        /// (palomitas: una bolsa encendida, aunque esté explotando).
+        /// </summary>
+        public static bool IsInPlay(ItemData item)
+        {
+            if (item == null) return false;
+            if (item.Effect is PopcornEffect && PopcornBomb.AnyInPlay) return true;
+
+            foreach (PlayerController player in PlayerController.All)
+            {
+                PlayerInventory inventory = player != null ? player.Inventory : null;
+                if (inventory == null) continue;
+                for (int slot = 0; slot < inventory.Count; slot++)
+                {
+                    ItemData held = inventory.GetItemAt(slot);
+                    if (held == item || (held != null && item.Effect != null && held.Effect != null &&
+                                         held.Effect.GetType() == item.Effect.GetType()))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        // Puntos que le saca el líder y si va último (nadie tiene menos; con rivales). Puntos que tendría si vendiera.
+        static void PointsStanding(PlayerController player, out int pointsBehindLeader, out bool isLast)
+        {
+            pointsBehindLeader = 0;
+            isLast = false;
+            if (!player.TryGetComponent(out PlayerLoot mine))
+                return;
+
+            int leader = mine.PotentialPoints;
+            int others = 0;
+            bool someoneBelow = false;
+            foreach (PlayerController other in PlayerController.All)
+            {
+                if (other == null || other == player || !other.TryGetComponent(out PlayerLoot loot)) continue;
+                others++;
+                leader = Mathf.Max(leader, loot.PotentialPoints);
+                if (loot.PotentialPoints < mine.PotentialPoints) someoneBelow = true;
+            }
+
+            pointsBehindLeader = leader - mine.PotentialPoints;
+            isLast = others > 0 && !someoneBelow;
+        }
 
         /// <summary>
         /// Objetos desactivados según el modo. Multijugador local (una pantalla compartida): sin tomate, porque su

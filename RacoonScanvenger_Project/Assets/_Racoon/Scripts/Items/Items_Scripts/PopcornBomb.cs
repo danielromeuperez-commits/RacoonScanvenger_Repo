@@ -80,6 +80,17 @@ namespace Racoon.Items
             return false;
         }
 
+        /// <summary>Si hay alguna bolsa encendida en la partida (aunque esté explotando). Lo usa ItemBox: una sola a la vez.</summary>
+        public static bool AnyInPlay
+        {
+            get
+            {
+                foreach (PopcornBomb bomb in armed)
+                    if (bomb != null && bomb.IsSpawned) return true;
+                return false;
+            }
+        }
+
         // Servidor
         ItemData item;
         bool exploded;

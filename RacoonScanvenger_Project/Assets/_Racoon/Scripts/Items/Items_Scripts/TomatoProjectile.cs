@@ -61,6 +61,9 @@ namespace Racoon.Items
 
         // Como la banana: espera a despawnear para que el RPC de efectos llegue antes que la desaparición.
         const float DespawnDelay = 0.25f;
+        // Capa de las paredes donde se puede quedar pegada la mancha, y cuánto puede inclinarse su cara (0 = vertical).
+        const string WallLayerName = "Nontransparent";
+        const float MaxWallNormalY = 0.2f;
         const int MaxHits = 8;
         static readonly RaycastHit[] hitBuffer = new RaycastHit[MaxHits];
 
@@ -111,7 +114,10 @@ namespace Racoon.Items
                     Vector3 push = Vector3.ProjectOnPlane(direction, Vector3.up).normalized * knockSpeed;
                     victim.ServerApplyItemKnock(push, knockStun);
                 }
-                SplatRpc(point, normal, victim != null ? victim.NetworkObjectId : ulong.MaxValue, true,
+                // La mancha del escenario solo en una pared plana y vertical (capa Nontransparent): en el suelo, en
+                // bordes o en muebles se vería tumbada o flotando. Ahí solo hace el «plof».
+                bool stick = victim != null || TryGetWallSplat(hit.collider, point, direction, ref point, ref normal);
+                SplatRpc(point, normal, victim != null ? victim.NetworkObjectId : ulong.MaxValue, stick,
                     thrower != null ? thrower.NetworkObjectId : ulong.MaxValue);
                 Invoke(nameof(DespawnNow), DespawnDelay);
                 return;
@@ -156,6 +162,50 @@ namespace Racoon.Items
             }
 
             return found;
+        }
+
+        // Solo servidor. Busca la cara real de la pared (el SphereCast da normales inclinadas en los bordes) y comprueba
+        // que es vertical, de la capa Nontransparent y que la mancha entera cabe en ella (sin sobresalir por un borde).
+        bool TryGetWallSplat(Collider wall, Vector3 hitPoint, Vector3 direction, ref Vector3 point, ref Vector3 normal)
+        {
+            int layer = LayerMask.NameToLayer(WallLayerName);
+            if (layer < 0 || !IsWall(wall, layer)) return false;
+
+            Vector3 flat = Vector3.ProjectOnPlane(direction, Vector3.up);
+            if (flat.sqrMagnitude < 0.0001f) return false;
+            flat.Normalize();
+
+            // Rayo horizontal contra esa pared, a la altura del impacto.
+            if (!wall.Raycast(new Ray(hitPoint - flat * 0.5f, flat), out RaycastHit face, 1.5f)) return false;
+            if (Mathf.Abs(face.normal.y) > MaxWallNormalY) return false;
+
+            Vector3 wallNormal = Vector3.ProjectOnPlane(face.normal, Vector3.up).normalized;
+            if (Vector3.Dot(wallNormal, flat) > -0.1f) return false; // De canto o por detrás.
+
+            // Los bordes de la mancha también tienen que tocar pared, y a la misma profundidad (pared plana).
+            Vector3 right = Vector3.Cross(Vector3.up, wallNormal).normalized;
+            float reach = worldSplatRadius * 0.85f;
+            Vector3[] offsets = { right * reach, -right * reach, Vector3.up * reach, Vector3.down * reach };
+            foreach (Vector3 offset in offsets)
+            {
+                Vector3 origin = face.point + offset + wallNormal * 0.3f;
+                if (!Physics.Raycast(origin, -wallNormal, out RaycastHit edge, 0.6f, hitMask, QueryTriggerInteraction.Ignore))
+                    return false;
+                if (!IsWall(edge.collider, layer) || Mathf.Abs(edge.distance - 0.3f) > 0.04f ||
+                    Mathf.Abs(edge.normal.y) > MaxWallNormalY) return false;
+            }
+
+            point = face.point;
+            normal = wallNormal;
+            return true;
+        }
+
+        // Es pared si el collider o alguno de sus padres está en la capa (en el nivel la capa va en el objeto del prefab).
+        static bool IsWall(Collider collider, int layer)
+        {
+            for (Transform t = collider != null ? collider.transform : null; t != null; t = t.parent)
+                if (t.gameObject.layer == layer) return true;
+            return false;
         }
 
         void Update()
@@ -211,9 +261,13 @@ namespace Racoon.Items
         {
             if (flatMaterial == null) return;
 
+            // Siempre de pie en la pared: normal horizontal y «arriba» del mundo (solo gira sobre la propia pared).
+            Vector3 wallNormal = Vector3.ProjectOnPlane(normal, Vector3.up);
+            if (wallNormal.sqrMagnitude < 0.0001f) return;
+            wallNormal.Normalize();
             var root = new GameObject("TomatoSplat (FX)");
-            root.transform.SetPositionAndRotation(point + normal * 0.02f,
-                Quaternion.LookRotation(-normal) * Quaternion.Euler(0f, 0f, Random.Range(0f, 360f)));
+            root.transform.SetPositionAndRotation(point + wallNormal * 0.02f,
+                Quaternion.LookRotation(-wallNormal, Vector3.up) * Quaternion.Euler(0f, 0f, Random.Range(0f, 360f)));
             var piece = new FlatPiece("Splat", root.transform, FlatMeshes.Splat(Random.Range(0, 9999)), flatMaterial)
                 .Colors(splatColor, Color.Lerp(splatColor, Color.white, 0.25f), splatColor * 0.6f);
             piece.Visible = true;

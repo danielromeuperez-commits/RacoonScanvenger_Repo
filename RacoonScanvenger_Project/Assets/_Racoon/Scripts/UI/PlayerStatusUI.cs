@@ -2,6 +2,7 @@ using Racoon.Feedback;
 using Racoon.Player;
 using Racoon.UI.P5;
 using Racoon.VFX;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -12,6 +13,9 @@ namespace Racoon.UI
     /// rueda de estamina de Breath of the Wild, en el estilo P5 pastel: amarillo dorado, se llena con los puntos sin
     /// vender hasta BagCapacity (100) y tiene una marca en FullWeightPoints (80), donde el peso llega a su máximo.
     /// Llena, late y dice «¡LLENA!»; si intenta saquear así, tiembla. Se ve mientras lleva algo en la bolsa.
+    /// Dentro del anillo, el número de objetos que lleva (PlayerLoot.BagItemCount): cuenta de uno en uno, cada objeto
+    /// nuevo da un golpe de escala con destello y giro; al perder objetos tiembla en rojo; llena, late en rojo.
+    /// También crea el anillo de estamina del suelo (StaminaFloorRing) bajo el jugador.
     ///
     /// Montaje: en la raíz de PF_HUD_EstadoJugador (un Canvas Screen Space - Camera), anidado dentro de cada prefab de
     /// jugador. Edita PF_HUD_EstadoJugador y cambia en los tres; la animación es relativa a cómo estén colocadas las
@@ -36,6 +40,21 @@ namespace Racoon.UI
         public RectTransform weightMark;
         public Image weightMarkImage;
         public P5Text bagLabel;
+        [Tooltip("Número de objetos en la bolsa, en el centro del anillo.")]
+        public TMP_Text bagCount;
+
+        [Header("Contador de objetos")]
+        [SerializeField] Color countColor = Color.white;
+        [SerializeField] Color countFlashColor = new(1f, 0.86f, 0.3f);
+        [SerializeField] Color countLostColor = new(1f, 0.35f, 0.4f);
+        [SerializeField] Color countOutlineColor = new(0.294f, 0.263f, 0.4f);
+        [Range(0f, 1f)] [SerializeField] float countOutline = 0.28f;
+        [Tooltip("Segundos entre cada paso de la cuenta (sube o baja de uno en uno).")]
+        [SerializeField] float countStepTime = 0.07f;
+
+        [Header("Estamina en el suelo")]
+        [Tooltip("PF_VFX_StaminaRing: se crea al empezar y sigue al jugador local.")]
+        [SerializeField] StaminaFloorRing staminaRingPrefab;
 
         [Header("Indicador «YOU» (encima del jugador local)")]
         [Tooltip("Ficha + flecha (arte de Photoshop, balanceo en su Animator). Se coloca encima de la cabeza.")]
@@ -83,7 +102,11 @@ namespace Racoon.UI
         PlayerLoot loot;
 
         // Cómo está colocado en el prefab: la animación va encima.
-        Vector3 bagScale, bagLabelScale;
+        Vector3 bagScale, bagLabelScale, countScale = Vector3.one;
+
+        // Contador de objetos
+        int countShown, countWanted;
+        float countNextStep, countBump = -10f, countLost = -10f, countTilt;
 
         float bagShown, bagAlpha, bagShake = -10f, nextColorTry, youShownSince = -1f;
         bool layered, colored;
@@ -111,6 +134,15 @@ namespace Racoon.UI
                 bagLabelScale = bagLabelRect.localScale;
                 bagLabel.SetText(Localization.Loc.T("hud.bagfull"));
             }
+            if (bagCount != null)
+            {
+                countScale = bagCount.rectTransform.localScale;
+                bagCount.outlineWidth = countOutline;
+                bagCount.outlineColor = countOutlineColor;
+                bagCount.text = "0";
+            }
+            if (staminaRingPrefab != null && controller != null)
+                Instantiate(staminaRingPrefab).Bind(controller);
             // En el prefab está encendido para poder editarlo; en partida, apagado hasta que haga falta.
             SetVisible(0f);
         }
@@ -216,12 +248,58 @@ namespace Racoon.UI
             if (weightMark != null) weightMark.localRotation = Quaternion.Euler(0f, 0f, -360f * weightAt);
             if (weightMarkImage != null) weightMarkImage.color = bagShown >= weightAt ? markReachedColor : markColor;
 
+            UpdateCount(time, full);
+
             if (bagLabel != null)
             {
                 bool label = full || shake > 0f;
                 if (bagLabel.gameObject.activeSelf != label) bagLabel.gameObject.SetActive(label);
                 if (label) bagLabelRect.localScale = bagLabelScale * (1f + 0.25f * shake);
             }
+        }
+
+        // El número cuenta de uno en uno hasta los objetos que lleva; cada paso, un golpe
+        void UpdateCount(float time, bool full)
+        {
+            if (bagCount == null) return;
+            countWanted = Mathf.Max(0, loot.BagItemCount);
+            if (countWanted == 0 && countShown != 0)
+            {
+                // Vendido o bolsa vacía: a cero sin cuenta atrás (el anillo ya se está yendo)
+                countShown = 0;
+                bagCount.text = "0";
+            }
+            if (countShown != countWanted && time >= countNextStep)
+            {
+                bool up = countWanted > countShown;
+                countShown += up ? 1 : -1;
+                countNextStep = time + countStepTime;
+                bagCount.text = countShown.ToString();
+                if (up)
+                {
+                    countBump = time;
+                    countTilt = Random.Range(8f, 16f) * (Random.value < 0.5f ? -1f : 1f);
+                }
+                else countLost = time;
+            }
+
+            var rect = bagCount.rectTransform;
+            float bump = Mathf.Clamp01((time - countBump) / 0.4f);
+            float lost = 1f - Mathf.Clamp01((time - countLost) / 0.45f);
+            // Golpe: ×1,7 al instante y vuelve con rebote elástico; en reposo respira
+            float scale = bump < 1f ? 1f + 0.7f * Mathf.Exp(-7f * bump) * Mathf.Cos(bump * 14f) : 1f + 0.04f * Mathf.Sin(time * 3f);
+            if (full) scale *= 1f + 0.08f * (0.5f + 0.5f * Mathf.Sin(time * Mathf.PI * 2f * 2.5f));
+            rect.localScale = countScale * scale;
+            float degrees = bump < 1f ? countTilt * Mathf.Exp(-6f * bump) * Mathf.Cos(bump * 18f) : 0f;
+            degrees += 14f * lost * Mathf.Sin(lost * 40f);
+            rect.localRotation = Quaternion.Euler(0f, 0f, degrees);
+            rect.anchoredPosition = new Vector2(7f * lost * Mathf.Sin(lost * 55f), 0f);
+
+            Color color = countColor;
+            if (full) color = Color.Lerp(countColor, countLostColor, 0.5f + 0.5f * Mathf.Sin(time * Mathf.PI * 2f * 2.5f));
+            if (bump < 1f) color = Color.Lerp(countFlashColor, color, bump);
+            if (lost > 0f) color = Color.Lerp(color, countLostColor, lost);
+            bagCount.color = color;
         }
 
         void Follow()

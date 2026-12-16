@@ -14,6 +14,7 @@ namespace Racoon.Player
     ///  - Dar un golpe que conecta: hitstop corto y punch-in mínimo.
     ///  - Correr y dash: FOV abierto y líneas de velocidad. Agotado: desaturado y viñeta que late.
     ///  - Plátano (aturdido por un objeto): alabeo con rebote, congelado y mareo mientras estás en el suelo.
+    ///  - Hongo (controles invertidos): distorsión que late y aberración cromática mientras dura.
     ///  - Extintor y bebida energética: efectos mientras duran. La bebida abre el FOV sin más (como la velocidad de
     ///    Minecraft), pone el aura abajo y en las esquinas, parpadea al acabarse y termina con el bajón. Su capa sobre
     ///    la malla, que ven todos los jugadores, es de <see cref="PlayerEnergyOverlay"/>.
@@ -26,7 +27,7 @@ namespace Racoon.Player
         [Tooltip("Multiplica todos los efectos de este jugador.")]
         [SerializeField, Range(0f, 2f)] float intensity = 1f;
 
-        // Jerarquía (priority, más alto gana): golpes 80-90 > suelo/mareo 70 > dar golpes 60-65 > extintor 45 >
+        // Jerarquía (priority, más alto gana): golpes 80-90 > suelo/mareo 70 > dar golpes 60-65 > hongo 55 > extintor 45 >
         // bebida 40 > (partida: racha 30, poco tiempo 50) > agotado 20 > dash 15 > correr 10.
         [Header("Recibir golpes")]
         [SerializeField] CameraFXProfile lightHit = new(0.25f, decayPower: 2.2f)
@@ -108,6 +109,16 @@ namespace Racoon.Player
             vignette = 0.3f, pulseRate = 0.7f, pulseDepth = 0.6f,
         };
 
+        [Header("Hongo (controles invertidos)")]
+        [Tooltip("Continuo mientras tiene los controles invertidos por la nube del hongo: la imagen se deforma con un " +
+                 "vaivén (distorsión que late) y se separa en colores (aberración cromática), con un toque verde.")]
+        [SerializeField] CameraFXProfile spored = new(1f)
+        {
+            priority = 55, duck = 0.3f, fadeIn = 0.35f, fadeOut = 0.6f,
+            distortion = 0.4f, chromatic = 0.9f, dutch = 2f, dutchWobble = 0.45f, saturation = -10f,
+            tint = new Color(0.62f, 0.95f, 0.4f, 0.12f), pulseRate = 0.8f, pulseDepth = 0.55f,
+        };
+
         [Header("Extintor")]
         [Tooltip("Continuo mientras le propulsa el extintor.")]
         [SerializeField] CameraFXProfile extintor = new(1f)
@@ -149,8 +160,9 @@ namespace Racoon.Player
         readonly object dizzyKey = new();
         readonly object extintorKey = new();
         readonly object energyKey = new();
+        readonly object sporedKey = new();
         object[] keys;
-        object[] Keys => keys ??= new[] { runKey, tiredKey, groundedKey, dizzyKey, extintorKey, energyKey };
+        object[] Keys => keys ??= new[] { runKey, tiredKey, groundedKey, dizzyKey, extintorKey, energyKey, sporedKey };
 
         // Golpes entre cualquier jugador (para el hit confirm hay que escuchar también al rival).
         readonly Dictionary<PlayerController, (UnityAction<PlayerController, int> light, UnityAction<PlayerController> heavy)>
@@ -237,6 +249,7 @@ namespace Racoon.Player
             Continuous(groundedKey, grounded, state == PlayerState.Knockdown, 3f);
             Continuous(dizzyKey, dizzy, state == PlayerState.Downed, 2f);
             Continuous(extintorKey, extintor, controller.IsExtintorActive, 4f);
+            Continuous(sporedKey, spored, controller.ControlsInvertedRemaining > 0f, 2f);
 
             bool energizedNow = controller.IsEnergized;
             if (energizedNow && !wasEnergized) Play(energyStart);

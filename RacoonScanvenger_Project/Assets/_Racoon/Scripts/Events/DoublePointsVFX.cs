@@ -25,6 +25,8 @@ namespace Racoon.Events
         [SerializeField] string cardTitle = "¡OFERTA x2!";
 
         [Header("Anillo de suelo")]
+        [Tooltip("Desactivado: ese anillo es ahora el de la estamina (StaminaFloorRing). Se buscará otra pista para el x2.")]
+        [SerializeField] bool showFloorRing = false;
         [Tooltip("Distancia (m) al borde de la estantería a la que el anillo ya es invisible.")]
         [SerializeField, Min(0f)] float ringFadeNear = 0.4f;
         [Tooltip("Distancia (m) al borde de la estantería a partir de la cual el anillo se ve del todo.")]
@@ -148,7 +150,7 @@ namespace Racoon.Events
             MeasureShelf(shelfPosition, shelf);
             BuildGlow(shelf);
 
-            if (arrow == null && theme.floorArrowPrefab != null)
+            if (showFloorRing && arrow == null && theme.floorArrowPrefab != null)
             {
                 arrow = Instantiate(theme.floorArrowPrefab);
                 arrowAnimator = arrow.GetComponent<Animator>();

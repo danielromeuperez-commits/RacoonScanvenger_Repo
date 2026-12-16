@@ -10,7 +10,8 @@ namespace Racoon.Items
     /// Hongo lanzado y su nube tóxica. Vuela como el plátano (física del SERVIDOR, NetworkTransform a los clientes) y al
     /// tocar el suelo o a un jugador revienta: se queda quieto y durante <see cref="cloudDuration"/> segundos invierte los
     /// controles a quien esté dentro de <see cref="cloudRadius"/> (se renueva mientras siga dentro y le dura
-    /// <see cref="invertDuration"/> al salir). A quien lo lanzó no le afecta; con el chile, a nadie.
+    /// <see cref="invertDuration"/> al salir). También a quien lo lanzó (affectsThrower); con el chile, a nadie.
+    /// A quien está dentro, además, su cámara se distorsiona con aberración cromática (PlayerCameraFX, «hongo»).
     /// Visual: humo VOLUMÉTRICO como el de los pasos (ToonSmoke + M_VFX_ToonSmoke): puffs de burbujas verdes (y alguno
     /// morado) que no paran de salir dentro del radio, suben despacio y se rompen; y un anillo fino en el suelo con el
     /// radio (todo local).
@@ -25,7 +26,7 @@ namespace Racoon.Items
         [Tooltip("Revienta solo si en este tiempo no ha tocado nada.")]
         [SerializeField, Min(0.5f)] float maxFlightTime = 3f;
         [Tooltip("¿Le afecta a quien lo lanzó?")]
-        [SerializeField] bool affectsThrower;
+        [SerializeField] bool affectsThrower = true;
         [Tooltip("PF_ItemStatusAura: los remolinos a los pies de quien está mareado.")]
         [SerializeField] NetworkObject statusAuraPrefab;
 
@@ -51,7 +52,7 @@ namespace Racoon.Items
         [Tooltip("SFX al REVENTAR: «pfffsh» de esporas. Sale de la nube.")]
         [SerializeField] SfxCue burstSfx = new();
 
-        const float TickInterval = 0.2f, FadeTime = 0.6f;
+        const float TickInterval = 0.2f, FadeTime = 0.6f, ThrowerGraceTime = 0.35f;
 
         // Servidor
         PlayerController thrower;
@@ -100,7 +101,7 @@ namespace Racoon.Items
         public bool IsDangerFor(PlayerController player) =>
             IsSpawned && burst && Time.time - burstTime <= cloudDuration && (affectsThrower || player != thrower);
 
-        /// <summary>Solo servidor. Quién lo ha lanzado (no le afecta su propia nube).</summary>
+        /// <summary>Solo servidor. Quién lo ha lanzado (su propia nube también le afecta si affectsThrower).</summary>
         public void ServerSetThrower(PlayerController player)
         {
             if (IsServer) thrower = player;
@@ -122,6 +123,10 @@ namespace Racoon.Items
         void HandleContact(Collision collision)
         {
             if (!IsServer || burst) return;
+
+            // Recién lanzado no revienta contra quien lo lanza (le saldría la nube en la cara al soltarlo).
+            PlayerController touched = collision.collider.GetComponentInParent<PlayerController>();
+            if (touched != null && touched == thrower && Time.time - launchTime < ThrowerGraceTime) return;
 
             // Contra un jugador o una pared revienta como siempre. Encima de un mueble (estantería, puesto...) no: da
             // saltitos en la misma dirección hasta llegar al suelo y revienta allí, donde la nube alcanza a la gente.

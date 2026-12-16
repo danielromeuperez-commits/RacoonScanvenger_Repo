@@ -66,6 +66,15 @@ namespace Racoon.UI.HUD
             for (int i = 0; i < 2; i++) Release(cranes[i], i + 1);
         }
 
+        /// <summary>RenderTexture del retrato en vivo de este jugador, si este HUD lo está grabando (null si no).</summary>
+        public RenderTexture TextureOf(PlayerController player)
+        {
+            if (!player || !isActiveAndEnabled) return null;
+            foreach (var crane in cranes)
+                if (crane.player == player && crane.camera && crane.texture) return crane.texture;
+            return null;
+        }
+
         /// <summary>Jugador que se ve en el retrato de P1 (1) o P2 (2). Null = sin retrato en vivo. La grúa se monta en el siguiente LateUpdate.</summary>
         public void SetPlayer(int number, PlayerController player)
         {
