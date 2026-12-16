@@ -69,6 +69,13 @@ namespace Racoon.Player
         float upperWeight;
 
         Quaternion leanBaseRotation;
+        Vector3 leanBasePosition;
+
+        /// <summary>
+        /// Temblor de todo el modelo (0 = quieto, 1 = muy fuerte), encima de la inclinación. Lo pone quien lo provoca
+        /// cada frame (p. ej. PlayerAlarmStuck: el despertador pegado). Lo ven todos los clientes.
+        /// </summary>
+        public float Shake { get; set; }
         Vector3 smoothedVelocity, smoothedVelocityRef, previousVelocity;
         Vector2 lean, leanRef;
 
@@ -92,7 +99,11 @@ namespace Racoon.Player
             sackHash = Animator.StringToHash(sackSizeParameter);
             if (loot == null) loot = controller.GetComponent<PlayerLoot>();
             if (leanTransform == null && animator != null && animator.transform != controller.transform) leanTransform = animator.transform;
-            if (leanTransform != null) leanBaseRotation = leanTransform.localRotation;
+            if (leanTransform != null)
+            {
+                leanBaseRotation = leanTransform.localRotation;
+                leanBasePosition = leanTransform.localPosition;
+            }
 
             if (animator == null || animator.runtimeAnimatorController == null) return;
             foreach (AnimatorControllerParameter parameter in animator.parameters)
@@ -252,7 +263,22 @@ namespace Racoon.Player
             lean = Vector2.SmoothDamp(lean, target, ref leanRef, leanSmoothTime);
 
             // Inclinación en el espacio del jugador, encima de la rotación propia del modelo.
-            leanTransform.localRotation = Quaternion.Euler(lean.x, 0f, lean.y) * leanBaseRotation;
+            Quaternion shakeRotation = Quaternion.identity;
+            Vector3 shakeOffset = Vector3.zero;
+            if (Shake > 0.001f)
+            {
+                // Vibración rápida y desordenada (dos senos por eje), como algo que no para de sonar.
+                float t = Time.time;
+                float amount = Mathf.Clamp01(Shake);
+                shakeRotation = Quaternion.Euler(
+                    (Mathf.Sin(t * 83f) + Mathf.Sin(t * 47f + 1.3f)) * 3.5f * amount,
+                    (Mathf.Sin(t * 71f + 0.7f)) * 5f * amount,
+                    (Mathf.Sin(t * 97f + 2.1f) + Mathf.Sin(t * 53f)) * 4f * amount);
+                shakeOffset = new Vector3(Mathf.Sin(t * 89f), Mathf.Abs(Mathf.Sin(t * 61f)) * 0.6f, Mathf.Sin(t * 77f + 0.4f)) *
+                              (0.025f * amount);
+            }
+            leanTransform.localRotation = Quaternion.Euler(lean.x, 0f, lean.y) * shakeRotation * leanBaseRotation;
+            leanTransform.localPosition = leanBasePosition + shakeOffset;
         }
 
         void UpdateUpperBodyWeight()

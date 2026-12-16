@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Racoon.Gameplay;
 using Racoon.Items;
 using Racoon.Player;
+using Racoon.UI.P5;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Rendering.Universal;
@@ -21,8 +22,10 @@ namespace Racoon.UI.HUD
     ///    loot perdido de la bolsa: «-N» naranja.
     ///  - Render en vivo: el mismo que P5Pastel si ese HUD ya graba a ese jugador (P1 y P2); si no, una cámara propia
     ///    (la HUDPortraitCamera del prefab del jugador o una grúa automática) en una capa propia por ficha.
-    ///  - Objetos: solo los de los jugadores de este ordenador (uno: abajo a la derecha; varios: bajo sus fichas),
-    ///    siempre con su color (la ruleta enseña los iconos de verdad, nunca siluetas).
+    ///  - Objetos: solo los de los jugadores de este ordenador (uno: abajo a la derecha; varios: bajo sus fichas). Dos
+    ///    cajas como en P5Pastel: principal (la grande, el equipado) y reserva; siempre con su color.
+    ///  - Tamaño: con menos jugadores, fichas y reloj más grandes (cardScaleByPlayers / timerScaleByPlayers).
+    ///  - Reloj en el centro de arriba (MatchTimer): m:ss, barra, losa roja y latido en los últimos segundos.
     /// Montaje: PF_HUD_MarcadorSuperior (Canvas Screen Space - Camera; la cámara la pone CanvasCameraBinder).
     /// </summary>
     public class TopScoreboardHUD : MonoBehaviour
@@ -39,32 +42,64 @@ namespace Racoon.UI.HUD
             [Tooltip("Lo que se ve mientras no hay render.")]
             public GameObject portraitPlaceholder;
             public RectTransform portraitFrame;
-            public TMP_Text label;
+            [Tooltip("Chapa «Pn» (P5Text con su ficha detrás), del color del jugador.")]
+            public P5Text label;
+            [Tooltip("Cabecera «PUNTOS» (P5Text), del color del jugador.")]
+            public P5Text header;
             [Header("Puntos (rodillos de P5Pastel)")]
             public RectTransform scorePanel;
             public RectTransform[] reels = new RectTransform[4];
             [Tooltip("Tiras 0-9,0-9,0,1: para ver el dígito d, anchoredPosition.y = reelOffset + d * reelPitch.")]
             public RectTransform[] reelStrips = new RectTransform[4];
             [Header("Avisos y objeto")]
-            [Tooltip("Plantilla de «+N» / «-N» (desactivada).")]
-            public TMP_Text popTemplate;
-            [Tooltip("Plantilla del rótulo («¡VENTA!», «¡ROBO!»; desactivada).")]
-            public TMP_Text wordTemplate;
-            public RectTransform itemBox;
-            public Image itemIcon;
-            public GameObject itemEmpty;
+            [Tooltip("Plantilla de «+N» / «-N»: P5Text con pastilla detrás + CanvasGroup (desactivada).")]
+            public P5Text popTemplate;
+            [Tooltip("Plantilla del rótulo («¡VENTA!», «¡ROBO!»): P5Text con insignia + CanvasGroup (desactivada).")]
+            public P5Text wordTemplate;
+            [Tooltip("Cajas de objetos bajo la ficha (solo con varios jugadores en este ordenador).")]
+            public ItemSlots items = new();
             public RectTransform crown;
+        }
+
+        /// <summary>Las dos cajas de objetos, como en P5Pastel: la principal (el que lleva equipado, más grande) y la reserva.</summary>
+        [Serializable]
+        public class ItemSlots
+        {
+            public RectTransform group;
+            public RectTransform mainBox;
+            public Image mainIcon;
+            public GameObject mainEmpty;
+            public RectTransform reserveBox;
+            public Image reserveIcon;
+            public GameObject reserveEmpty;
         }
 
         [SerializeField] Card[] cards = new Card[4];
 
-        [Header("Objetos del jugador local (uno solo en este ordenador)")]
-        [SerializeField] RectTransform localItemBox;
-        [SerializeField] Image localItemIcon;
-        [SerializeField] GameObject localItemEmpty;
+        [Header("Objetos del jugador local (uno solo en este ordenador): abajo a la derecha")]
+        [SerializeField] ItemSlots localItems = new();
+        [Tooltip("Piezas de las cajas locales que se tiñen del color de ese jugador.")]
+        [SerializeField] Image[] localTinted = new Image[0];
+
+        [Header("Reloj (centro arriba)")]
+        [SerializeField] RectTransform timerRoot;
+        [Tooltip("Late en los últimos segundos.")]
+        [SerializeField] RectTransform timerDigits;
+        [SerializeField] TMP_Text timerText;
+        [Tooltip("Filled Horizontal: tiempo restante / duración.")]
+        [SerializeField] Image timerBar;
+        [Tooltip("Losa roja de los últimos segundos.")]
+        [SerializeField] GameObject timerUrgent;
+        [SerializeField] float urgentSeconds = 30f;
+        [SerializeField] Color timerColor = new(0.294f, 0.263f, 0.4f);
+        [SerializeField] Color timerUrgentColor = Color.white;
 
         [Header("Colocación (px a 2560×1440)")]
         [SerializeField] float cardWidth = 360f;
+        [Tooltip("Escala de las fichas según cuántos juegan (x = 1, y = 2, z = 3, w = 4): con menos gente, más grandes.")]
+        [SerializeField] Vector4 cardScaleByPlayers = new(1.45f, 1.45f, 1.15f, 1f);
+        [Tooltip("Escala del reloj según cuántos juegan (x = 1 ... w = 4).")]
+        [SerializeField] Vector4 timerScaleByPlayers = new(1.2f, 1.2f, 1.05f, 0.95f);
         [Tooltip("Distancia del borde de la pantalla a la ficha de la esquina.")]
         [SerializeField] float edgeMargin = 40f;
         [Tooltip("Separación entre centros de las dos fichas de un mismo lado.")]
@@ -129,8 +164,10 @@ namespace Racoon.UI.HUD
             public int banked, itemCount;
             public bool saleThisFrame, leader, energized, mirrored;
             public float hop = -10f, hopSize = 1f, shake = -10f, wobble, crownChange = -10f, itemBounce = -10f, rouletteEnd = -10f;
-            public ItemData item;
-            public Vector2 crownRest, itemRest;
+            public ItemData main, reserve;
+            public bool rouletteMain;
+            public float mainBounce = -10f, reserveBounce = -10f;
+            public Vector2 crownRest;
             public readonly Vector2[] reelRest = new Vector2[4];
             public readonly float[] reelPos = new float[4], reelFrom = new float[4], reelTo = new float[4];
             public readonly float[] reelStart = { -99f, -99f, -99f, -99f };
@@ -140,7 +177,11 @@ namespace Racoon.UI.HUD
         }
 
         readonly Slot[] slots = new Slot[4];
-        readonly List<(TMP_Text text, RectTransform rect, float start, float life, Vector2 from, Vector2 to, float scale)> pops = new();
+        readonly List<(CanvasGroup group, RectTransform rect, float start, float life, Vector2 from, Vector2 to, float scale)> pops = new();
+        readonly Color[] shownColors = new Color[4];
+        Canvas canvas;
+        bool matchVisible = true;
+        float nextTimerSearch;
         readonly List<(RectTransform rect, Image image, float start, Vector2 from)> flying = new();
         readonly List<ItemData> pool = new();
         MatchStandings standings;
@@ -148,12 +189,18 @@ namespace Racoon.UI.HUD
         HUDLivePortraits sharedPortraits;
         int shownCount = -1, localOwner = -1;
         bool itemsUnderCards;
-        Vector2 localItemRest;
-        float nextSearch, nextPreviewEvent, nextCameraSync;
+        MatchTimer matchTimer;
+        Vector3 timerScale = Vector3.one;
+        Vector2 mainRest, reserveRest, localMainRest, localReserveRest;
+        int shownSeconds = -1;
+        float nextSearch, nextPreviewEvent, nextCameraSync, cardScale = 1f;
 
         void Awake()
         {
-            if (localItemBox) localItemRest = localItemBox.anchoredPosition;
+            canvas = GetComponent<Canvas>();
+            if (localItems.mainBox) localMainRest = localItems.mainBox.anchoredPosition;
+            if (localItems.reserveBox) localReserveRest = localItems.reserveBox.anchoredPosition;
+            if (timerRoot) timerScale = timerRoot.localScale;
             for (int i = 0; i < slots.Length; i++)
             {
                 var slot = slots[i] = new Slot();
@@ -164,20 +211,16 @@ namespace Racoon.UI.HUD
                 slot.actionHandler = state => OnAction(index, state);
                 foreach (RectTransform child in card.root) slot.children.Add((child, child.anchoredPosition));
                 if (card.crown) slot.crownRest = card.crown.anchoredPosition;
-                if (card.itemBox) slot.itemRest = card.itemBox.anchoredPosition;
+                if (i == 0 && card.items.mainBox) mainRest = card.items.mainBox.anchoredPosition;
+                if (i == 0 && card.items.reserveBox) reserveRest = card.items.reserveBox.anchoredPosition;
                 for (int r = 0; r < 4; r++)
                     if (Reel(card, r)) slot.reelRest[r] = Reel(card, r).anchoredPosition;
                 if (card.popTemplate) card.popTemplate.gameObject.SetActive(false);
                 if (card.wordTemplate) card.wordTemplate.gameObject.SetActive(false);
                 if (card.crown) card.crown.gameObject.SetActive(false);
-                if (card.label)
-                {
-                    card.label.outlineWidth = 0.2f;
-                    card.label.outlineColor = outlineColor;
-                }
                 SetPortrait(i, null);
                 SetScore(i, 0, false);
-                ShowItem(i, null);
+                ShowItems(i);
             }
         }
 
@@ -265,10 +308,10 @@ namespace Racoon.UI.HUD
             }
             if (standing.Controller) standing.Controller.ActionStarted += slot.actionHandler;
             slot.itemCount = standing.Inventory ? standing.Inventory.Count : 0;
-            slot.item = CurrentItem(standing.Inventory);
-            ShowItem(i, slot.item);
+            ReadItems(standing.Inventory, out slot.main, out slot.reserve);
+            ShowItems(i);
             var card = Get(i);
-            if (card != null && card.label) card.label.text = "P" + (i + 1);
+            if (card != null && card.label) card.label.SetText("P" + (i + 1));
         }
 
         int ActiveCount()
@@ -301,28 +344,37 @@ namespace Racoon.UI.HUD
             }
         }
 
+        // Como P5Pastel: recoger → ruleta en la caja donde entra; usar → el principal sale volando y la reserva pasa a
+        // principal; cambiar → las dos cajas se intercambian con un bote
         void OnInventory(int i)
         {
             var slot = slots[i];
             var inventory = slot.standing?.Inventory;
             int count = inventory ? inventory.Count : 0;
-            var item = CurrentItem(inventory);
+            ReadItems(inventory, out var main, out var reserve);
             if (count > slot.itemCount)
             {
-                // Recogido: la caja bota y hace una ruleta corta (con los iconos de verdad) antes de enseñar el objeto
-                slot.itemBounce = Now;
+                slot.rouletteMain = !slot.main;
                 slot.rouletteEnd = Now + RouletteTime;
+                if (slot.rouletteMain) slot.mainBounce = Now;
+                else slot.reserveBounce = Now;
             }
-            else if (count < slot.itemCount && slot.item)
+            else if (count < slot.itemCount && slot.main)
             {
-                // Usado: el icono sale disparado
                 FlyIcon(i);
-                slot.itemBounce = Now;
                 slot.rouletteEnd = -10f;
+                slot.mainBounce = Now;
+                if (reserve != slot.reserve) slot.reserveBounce = Now;
+            }
+            else if (main != slot.main || reserve != slot.reserve)
+            {
+                slot.mainBounce = Now;
+                slot.reserveBounce = Now;
             }
             slot.itemCount = count;
-            slot.item = item;
-            if (Now >= slot.rouletteEnd) ShowItem(i, item);
+            slot.main = main;
+            slot.reserve = reserve;
+            ShowItems(i);
         }
 
         void OnAction(int i, PlayerState state)
@@ -356,10 +408,26 @@ namespace Racoon.UI.HUD
             return -1;
         }
 
-        static ItemData CurrentItem(PlayerInventory inventory)
+        // Principal = el equipado; reserva = el otro (igual que el HUD de P5Pastel)
+        static void ReadItems(PlayerInventory inventory, out ItemData main, out ItemData reserve)
         {
-            if (!inventory || !inventory.IsSpawned) return null;
-            return inventory.HasEquipped ? inventory.EquippedItem : inventory.GetItemAt(0);
+            main = reserve = null;
+            if (!inventory || !inventory.IsSpawned) return;
+            if (inventory.HasEquipped)
+            {
+                main = inventory.EquippedItem;
+                for (int k = 0; k < inventory.Count; k++)
+                    if (k != inventory.EquippedSlot)
+                    {
+                        reserve = inventory.GetItemAt(k);
+                        break;
+                    }
+            }
+            else
+            {
+                main = inventory.GetItemAt(0);
+                reserve = inventory.GetItemAt(1);
+            }
         }
 
         void FillPool(ItemDatabase database)
@@ -392,6 +460,12 @@ namespace Racoon.UI.HUD
                 if (!sharedPortraits) sharedPortraits = FindFirstObjectByType<HUDLivePortraits>();
             }
 
+            // Solo durante la partida (o el entrenamiento): nada en los menús de antes
+            bool visible = InMatch();
+            if (canvas && canvas.enabled != visible) canvas.enabled = visible;
+            matchVisible = visible;
+            if (!visible) return;
+
             int count = ActiveCount();
             if (count != shownCount) Layout(count);
             bool preview = previewPlayers > 0 && (!standings || standings.Players.Count == 0);
@@ -406,10 +480,31 @@ namespace Racoon.UI.HUD
                 TickCard(i, card);
             }
             TickPops();
+            TickTimer(count);
+        }
+
+        // Hay partida en marcha: reloj corriendo o acabado (o entrenamiento con jugadores). Sin red: la vista previa.
+        bool InMatch()
+        {
+            if (!matchTimer && Now >= nextTimerSearch)
+            {
+                nextTimerSearch = Now + 1f;
+                matchTimer = FindFirstObjectByType<MatchTimer>();
+            }
+            bool players = standings && standings.Players.Count > 0;
+            if (Racoon.Network.GameSession.IsTraining) return players;
+            if (matchTimer && matchTimer.IsSpawned) return matchTimer.IsRunning || matchTimer.IsFinished;
+            return previewPlayers > 0 && !players && !(Unity.Netcode.NetworkManager.Singleton && Unity.Netcode.NetworkManager.Singleton.IsListening);
         }
 
         void LateUpdate()
         {
+            if (!matchVisible)
+            {
+                for (int i = 0; i < slots.Length; i++)
+                    if (slots[i]?.crane.camera) ReleaseCrane(i);
+                return;
+            }
             float dt = Time.unscaledDeltaTime;
             for (int i = 0; i < slots.Length; i++) TickPortrait(i, dt);
             if (Now >= nextCameraSync) SyncOtherCameras();
@@ -419,6 +514,10 @@ namespace Racoon.UI.HUD
         void Layout(int count)
         {
             shownCount = count;
+            // Con menos gente, todo más grande (siempre cabe: con 4 queda el hueco del reloj en el centro)
+            int n = Mathf.Clamp(count, 1, 4);
+            cardScale = Mathf.Max(0.1f, cardScaleByPlayers[n - 1]);
+            if (timerRoot) timerRoot.localScale = timerScale * Mathf.Max(0.1f, timerScaleByPlayers[n - 1]);
             for (int i = 0; i < slots.Length; i++)
             {
                 var card = Get(i);
@@ -428,7 +527,8 @@ namespace Racoon.UI.HUD
                 if (!on) continue;
                 bool right = i % 2 == 1;
                 int column = i / 2; // 0 = esquina, 1 = hacia el centro
-                float x = edgeMargin + cardWidth * 0.5f + spacing * column;
+                float x = edgeMargin + (cardWidth * 0.5f + spacing * column) * cardScale;
+                card.root.localScale = new Vector3(cardScale, cardScale, 1f);
                 card.root.anchorMin = card.root.anchorMax = new Vector2(right ? 1f : 0f, 1f);
                 card.root.pivot = new Vector2(0.5f, 1f);
                 card.root.anchoredPosition = new Vector2(right ? -x : x, -topMargin);
@@ -448,7 +548,7 @@ namespace Racoon.UI.HUD
 
         static Vector2 Rest(Slot slot, Vector2 rest) => slot.mirrored ? new Vector2(-rest.x, rest.y) : rest;
 
-        // Quién ve sus objetos y dónde: un solo jugador local → caja abajo a la derecha; varios → bajo sus fichas
+        // Quién ve sus objetos y dónde: un solo jugador local → cajas abajo a la derecha; varios → bajo sus fichas
         void UpdateItemOwners(int count, bool preview)
         {
             int locals = 0, last = -1;
@@ -459,21 +559,21 @@ namespace Racoon.UI.HUD
             bool changed = owner != localOwner || under != itemsUnderCards;
             localOwner = owner;
             itemsUnderCards = under;
-            if (localItemBox && localItemBox.gameObject.activeSelf != (localOwner >= 0)) localItemBox.gameObject.SetActive(localOwner >= 0);
+            var localGroup = localItems.group;
+            if (localGroup && localGroup.gameObject.activeSelf != (localOwner >= 0)) localGroup.gameObject.SetActive(localOwner >= 0);
             for (int i = 0; i < slots.Length; i++)
             {
                 var card = Get(i);
-                if (card == null || !card.itemBox) continue;
+                if (card == null || !card.items.group) continue;
                 bool on = itemsUnderCards && i < count && IsLocal(i, preview);
-                if (card.itemBox.gameObject.activeSelf != on)
+                if (card.items.group.gameObject.activeSelf != on)
                 {
-                    card.itemBox.gameObject.SetActive(on);
+                    card.items.group.gameObject.SetActive(on);
                     changed = true;
                 }
             }
             if (!changed) return;
-            for (int i = 0; i < slots.Length; i++)
-                if (Now >= slots[i].rouletteEnd) ShowItem(i, slots[i].item);
+            for (int i = 0; i < slots.Length; i++) ShowItems(i);
         }
 
         bool IsLocal(int i, bool preview)
@@ -483,18 +583,18 @@ namespace Racoon.UI.HUD
             return controller && controller.IsLocalHuman;
         }
 
-        // Caja donde se ven los objetos de este jugador (ninguna si no es de este ordenador)
-        bool ItemView(int i, out RectTransform box, out Image icon, out GameObject empty, out Vector2 rest)
+        // Cajas donde se ven los objetos de este jugador (ninguna si no es de este ordenador)
+        bool ItemView(int i, out ItemSlots view, out Vector2 main, out Vector2 reserve)
         {
-            box = null; icon = null; empty = null; rest = Vector2.zero;
-            if (i == localOwner && localItemBox)
+            view = null; main = reserve = Vector2.zero;
+            if (i == localOwner && localItems.group)
             {
-                box = localItemBox; icon = localItemIcon; empty = localItemEmpty; rest = localItemRest;
+                view = localItems; main = localMainRest; reserve = localReserveRest;
                 return true;
             }
             var card = Get(i);
-            if (!itemsUnderCards || card == null || !card.itemBox || !card.itemBox.gameObject.activeSelf) return false;
-            box = card.itemBox; icon = card.itemIcon; empty = card.itemEmpty; rest = Rest(slots[i], slots[i].itemRest);
+            if (!itemsUnderCards || card == null || !card.items.group || !card.items.group.gameObject.activeSelf) return false;
+            view = card.items; main = mainRest; reserve = reserveRest;
             return true;
         }
 
@@ -585,6 +685,19 @@ namespace Racoon.UI.HUD
             Color color = slot.energized ? EnergyColors[Mathf.FloorToInt(Now / 0.07f) % EnergyColors.Length] : PlayerColor(i);
             foreach (var image in card.tinted)
                 if (image) image.color = color;
+            if (shownColors[i] != color)
+            {
+                shownColors[i] = color;
+                foreach (var text in new[] { card.label, card.header })
+                    if (text)
+                    {
+                        text.colorJugador = color;
+                        text.Rebuild();
+                    }
+            }
+            if (i == localOwner)
+                foreach (var image in localTinted)
+                    if (image) image.color = color;
 
             TickReels(card, slot);
 
@@ -644,33 +757,44 @@ namespace Racoon.UI.HUD
 
         void TickItem(int i, Slot slot)
         {
-            if (!ItemView(i, out var box, out var icon, out var empty, out var rest))
+            if (!ItemView(i, out var view, out var mainRestPos, out var reserveRestPos))
             {
-                // Sin caja a la vista: que la ruleta no se quede a medias para cuando vuelva
                 if (slot.rouletteEnd > 0f && Now >= slot.rouletteEnd) slot.rouletteEnd = -10f;
                 return;
             }
-            float b = (Now - slot.itemBounce) / 0.4f;
-            float s = b < 1f ? 1f + 0.15f * Mathf.Exp(-6f * b) * Mathf.Cos(b * 18f) : 1f;
-            box.localScale = new Vector3(s, s, 1f);
-            box.anchoredPosition = rest + new Vector2(0f, b < 1f ? 6f * Mathf.Sin(b * Mathf.PI) : 0f);
+            Bounce(view.mainBox, mainRestPos, slot.mainBounce);
+            Bounce(view.reserveBox, reserveRestPos, slot.reserveBounce);
 
-            if (Now < slot.rouletteEnd && pool.Count > 0 && icon)
+            if (Now < slot.rouletteEnd && pool.Count > 0)
             {
-                // Ruleta corta con los iconos de verdad (con su color)
-                var sprite = ItemModelIcons.Get(pool[Mathf.FloorToInt(Now / 0.06f) % pool.Count]);
-                icon.sprite = sprite;
-                icon.enabled = sprite;
-                icon.color = Color.white;
+                // Ruleta corta con los iconos de verdad (con su color) en la caja donde entra
+                var icon = slot.rouletteMain ? view.mainIcon : view.reserveIcon;
+                var empty = slot.rouletteMain ? view.mainEmpty : view.reserveEmpty;
+                if (icon)
+                {
+                    var sprite = ItemModelIcons.Get(pool[Mathf.FloorToInt(Now / 0.06f) % pool.Count]);
+                    icon.sprite = sprite;
+                    icon.enabled = sprite;
+                    icon.color = Color.white;
+                }
                 if (empty) empty.SetActive(false);
             }
             else if (slot.rouletteEnd > 0f)
             {
                 slot.rouletteEnd = -10f;
-                ShowItem(i, slot.item);
-                slot.itemBounce = Now;
+                if (slot.rouletteMain) slot.mainBounce = Now;
+                else slot.reserveBounce = Now;
+                ShowItems(i);
             }
-            else if (icon && icon.enabled && icon.color != Color.white) icon.color = Color.white; // nunca oscuro
+        }
+
+        static void Bounce(RectTransform box, Vector2 rest, float start)
+        {
+            if (!box) return;
+            float b = (Now - start) / 0.4f;
+            float s = b < 1f ? 1f + 0.15f * Mathf.Exp(-6f * b) * Mathf.Cos(b * 18f) : 1f;
+            box.localScale = new Vector3(s, s, 1f);
+            box.anchoredPosition = rest + new Vector2(0f, b < 1f ? 6f * Mathf.Sin(b * Mathf.PI) : 0f);
         }
 
         void TickCrown(Card card, Slot slot)
@@ -699,9 +823,18 @@ namespace Racoon.UI.HUD
             }
         }
 
-        void ShowItem(int i, ItemData item)
+        void ShowItems(int i)
         {
-            if (!ItemView(i, out _, out var icon, out var empty, out _)) return;
+            if (!ItemView(i, out var view, out _, out _)) return;
+            var slot = slots[i];
+            bool rolling = Now < slot.rouletteEnd;
+            if (!(rolling && slot.rouletteMain)) ShowSlot(view.mainIcon, view.mainEmpty, slot.main);
+            if (!(rolling && !slot.rouletteMain)) ShowSlot(view.reserveIcon, view.reserveEmpty, slot.reserve);
+        }
+
+        // Siempre con su color: nunca silueta
+        static void ShowSlot(Image icon, GameObject empty, ItemData item)
+        {
             var sprite = item ? ItemModelIcons.Get(item) : null;
             if (icon)
             {
@@ -711,6 +844,38 @@ namespace Racoon.UI.HUD
                 icon.preserveAspect = true;
             }
             if (empty) empty.SetActive(!sprite);
+        }
+
+        // ---------------- Reloj ----------------
+
+        void TickTimer(int count)
+        {
+            if (!timerRoot || !timerText) return;
+            if (Racoon.Network.GameSession.IsTraining)
+            {
+                SetTime("--:--", -2);
+                if (timerBar) timerBar.fillAmount = 1f;
+                if (timerUrgent && timerUrgent.activeSelf) timerUrgent.SetActive(false);
+                return;
+            }
+            float remaining = matchTimer ? Mathf.Max(0f, matchTimer.TimeRemaining) : 0f;
+            float duration = matchTimer ? matchTimer.Duration : 0f;
+            bool running = matchTimer && matchTimer.IsRunning, finished = matchTimer && matchTimer.IsFinished;
+            int seconds = Mathf.CeilToInt(remaining);
+            if (matchTimer) SetTime($"{seconds / 60}:{seconds % 60:00}", seconds);
+            if (timerBar) timerBar.fillAmount = duration > 0f ? remaining / duration : 0f;
+            bool urgent = (running || finished) && remaining <= urgentSeconds;
+            if (timerUrgent && timerUrgent.activeSelf != urgent) timerUrgent.SetActive(urgent);
+            timerText.color = urgent ? timerUrgentColor : timerColor;
+            float beatScale = urgent && running ? HUDAnim.Beat(Mathf.Repeat(-remaining, 1f)) : 1f;
+            if (timerDigits) timerDigits.localScale = new Vector3(beatScale, beatScale, 1f);
+        }
+
+        void SetTime(string text, int seconds)
+        {
+            if (seconds == shownSeconds) return;
+            shownSeconds = seconds;
+            timerText.text = text;
         }
 
         // ---------------- Render en vivo ----------------
@@ -874,40 +1039,46 @@ namespace Racoon.UI.HUD
 
         // ---------------- «+N», rótulos e icono volando ----------------
 
+        // «+N» en una pastilla de P5Pastel del color del suceso (nunca texto suelto)
         void Pop(int i, string text, Color color, float scale, bool up)
         {
             var card = Get(i);
             if (card == null || !card.popTemplate) return;
-            var pop = Instantiate(card.popTemplate, card.popTemplate.transform.parent);
-            pop.gameObject.SetActive(true);
-            pop.text = text;
-            pop.color = color;
-            pop.outlineWidth = 0.22f;
-            pop.outlineColor = outlineColor;
-            Vector2 from = card.popTemplate.rectTransform.anchoredPosition;
-            pops.Add((pop, pop.rectTransform, Now, 1.1f, from, from + new Vector2(Random.Range(-10f, 10f), up ? 50f : -60f), scale));
+            var group = Spawn(card.popTemplate, text, color, out var rect);
+            Vector2 from = card.popTemplate.GetComponent<RectTransform>().anchoredPosition;
+            pops.Add((group, rect, Now, 1.1f, from, from + new Vector2(Random.Range(-10f, 10f), up ? 50f : -60f), scale));
         }
 
         void Word(int i, string text, Color color)
         {
             var card = Get(i);
             if (card == null || !card.wordTemplate) return;
-            var word = Instantiate(card.wordTemplate, card.wordTemplate.transform.parent);
-            word.gameObject.SetActive(true);
-            word.text = text;
-            word.color = color;
-            word.outlineWidth = 0.22f;
-            word.outlineColor = outlineColor;
-            var rect = word.rectTransform;
+            var group = Spawn(card.wordTemplate, text, color, out var rect);
             rect.localRotation = Quaternion.Euler(0f, 0f, Random.Range(-5f, 5f));
-            Vector2 from = card.wordTemplate.rectTransform.anchoredPosition;
-            pops.Add((word, rect, Now, 0.9f, from, from + new Vector2(0f, -20f), 0.8f));
+            Vector2 from = card.wordTemplate.GetComponent<RectTransform>().anchoredPosition;
+            pops.Add((group, rect, Now, 0.9f, from, from + new Vector2(0f, -20f), 0.8f));
+        }
+
+        static CanvasGroup Spawn(P5Text template, string text, Color color, out RectTransform rect)
+        {
+            var copy = Instantiate(template, template.transform.parent);
+            copy.colorJugador = color;
+            copy.SetText(text);
+            copy.gameObject.SetActive(true);
+            copy.Rebuild();
+            rect = (RectTransform)copy.transform;
+            var group = copy.GetComponent<CanvasGroup>();
+            if (!group) group = copy.gameObject.AddComponent<CanvasGroup>();
+            group.blocksRaycasts = group.interactable = false;
+            return group;
         }
 
         void FlyIcon(int i)
         {
-            if (!ItemView(i, out var box, out var icon, out _, out _) || !icon || !icon.enabled) return;
-            var copy = Instantiate(icon, box.parent);
+            if (!ItemView(i, out var view, out _, out _)) return;
+            var icon = view.mainIcon;
+            if (!icon || !icon.enabled || !view.mainBox) return;
+            var copy = Instantiate(icon, view.mainBox);
             copy.color = Color.white;
             var rect = copy.rectTransform;
             rect.position = icon.rectTransform.position;
@@ -918,20 +1089,18 @@ namespace Racoon.UI.HUD
         {
             for (int k = pops.Count - 1; k >= 0; k--)
             {
-                var (text, rect, start, life, from, to, scale) = pops[k];
+                var (group, rect, start, life, from, to, scale) = pops[k];
                 float t = (Now - start) / life;
-                if (!text || t >= 1f)
+                if (!group || t >= 1f)
                 {
-                    if (text) Destroy(text.gameObject);
+                    if (group) Destroy(group.gameObject);
                     pops.RemoveAt(k);
                     continue;
                 }
                 float pop = t < 0.2f ? Mathf.Lerp(0.6f, 1.15f, t / 0.2f) : Mathf.Lerp(1.15f, 1f, Mathf.Clamp01((t - 0.2f) / 0.2f));
                 rect.localScale = Vector3.one * (pop * scale);
                 rect.anchoredPosition = Vector2.Lerp(from, to, 1f - Mathf.Pow(1f - t, 2f));
-                var c = text.color;
-                c.a = t < 0.6f ? 1f : 1f - (t - 0.6f) / 0.4f;
-                text.color = c;
+                group.alpha = t < 0.6f ? 1f : 1f - (t - 0.6f) / 0.4f;
             }
             for (int k = flying.Count - 1; k >= 0; k--)
             {
@@ -986,9 +1155,21 @@ namespace Racoon.UI.HUD
                     Word(i, "¡ROBO!", stealColor);
                     break;
                 case 3:
-                    slot.itemBounce = Now;
+                    var picked = pool.Count > 0 ? pool[Random.Range(0, pool.Count)] : null;
+                    slot.rouletteMain = !slot.main;
                     slot.rouletteEnd = Now + RouletteTime;
-                    slot.item = pool.Count > 0 ? pool[Random.Range(0, pool.Count)] : null;
+                    if (slot.rouletteMain) { slot.main = picked; slot.mainBounce = Now; }
+                    else if (!slot.reserve) { slot.reserve = picked; slot.reserveBounce = Now; }
+                    else
+                    {
+                        // Llenas: usa el principal (la reserva pasa a principal)
+                        slot.rouletteEnd = -10f;
+                        FlyIcon(i);
+                        slot.main = slot.reserve;
+                        slot.reserve = null;
+                        slot.mainBounce = slot.reserveBounce = Now;
+                        ShowItems(i);
+                    }
                     break;
                 case 4:
                     Pop(i, "-" + Random.Range(5, 20), dropColor, 0.65f, false);

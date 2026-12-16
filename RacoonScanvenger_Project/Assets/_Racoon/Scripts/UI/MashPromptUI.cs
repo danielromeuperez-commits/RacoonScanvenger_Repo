@@ -47,10 +47,10 @@ namespace Racoon.UI
 
         [Header("Colores")]
         [Tooltip("Relleno del anillo: al empezar y lleno.")]
-        [SerializeField] Color fillStart = new(1f, 0.878f, 0.541f);
+        [SerializeField] Color fillStart = new(1f, 0.78f, 0.2f);
         [SerializeField] Color fillFull = new(1f, 0.482f, 0.525f);
         [Tooltip("Lleno pero aún aturdido (parpadea con el de lleno): en cuanto acabe el aturdimiento se levanta.")]
-        [SerializeField] Color fillReady = Color.white;
+        [SerializeField] Color fillReady = new(0.294f, 0.263f, 0.4f);
         [Tooltip("Tinte del estallido al pulsar.")]
         [SerializeField] Color burstFlash = new(1f, 0.678f, 0.439f);
 

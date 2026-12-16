@@ -62,7 +62,7 @@ namespace Racoon.Player
         readonly object chargeKey = new();
         readonly object dizzyKey = new();
         readonly object invertedKey = new();
-        readonly object extintorKey = new();
+
         readonly object ventKey = new();
         readonly object runTriggerKey = new();
         readonly object lockTriggerKey = new();
@@ -78,7 +78,7 @@ namespace Racoon.Player
         Coroutine cashRoutine;
 
         bool wasExhausted, staminaWasLow, wasInVent, wasLeader, leaderKnown;
-        MechKind lastMech;
+        bool lastAlarm;
         float lastRunStart = -10f, lastSkid = -10f, lastBump = -10f, nextStatusTick;
         Vector3 lastVelocity;
         float momentTriggerUntil, suppressSpillUntil;
@@ -232,7 +232,6 @@ namespace Racoon.Player
             Haptics.ClearContinuous(chargeKey, true);
             Haptics.ClearContinuous(dizzyKey, true);
             Haptics.ClearContinuous(invertedKey, true);
-            Haptics.ClearContinuous(extintorKey, true);
             Haptics.ClearContinuous(ventKey, true);
             Haptics.ClearTrigger(runTriggerKey);
             Haptics.ClearTrigger(lockTriggerKey);
@@ -262,7 +261,7 @@ namespace Racoon.Player
             UpdateVent();
             UpdateStamina();
             UpdateStatus();
-            UpdateMech();
+            UpdateAlarm();
             UpdateTriggers();
             UpdateLights();
             UpdateTimer();
@@ -312,7 +311,7 @@ namespace Racoon.Player
 
             PlayerState state = controller.State;
             bool controlled = state == PlayerState.Idle || state == PlayerState.Walk || state == PlayerState.Run;
-            if (!controlled || controller.IsExtintorActive || Time.unscaledTime - lastSkid < 0.45f ||
+            if (!controlled || Time.unscaledTime - lastSkid < 0.45f ||
                 Time.unscaledTime - lastBump < 0.25f) return;
 
             float before = previous.magnitude, now = velocity.magnitude;
@@ -406,11 +405,6 @@ namespace Racoon.Player
             }
             else Haptics.SetContinuous(controller, invertedKey, 0f, 0f, 6f);
 
-            // Chorro del extintor: gas a presión.
-            bool extintor = controller.IsExtintorActive;
-            Haptics.SetContinuous(controller, extintorKey, extintor ? 0.30f * intensity : 0f,
-                extintor ? 0.40f * intensity : 0f, 14f, jitter: 0.8f, lowHz: 70f, highHz: 500f, intense: true);
-
             // Se están acabando los controles invertidos: tics rápidos el último segundo y medio.
             float ending = inverted > 0f ? inverted : float.MaxValue;
             if (ending < 1.5f && Time.unscaledTime >= nextStatusTick)
@@ -420,19 +414,13 @@ namespace Racoon.Player
             }
         }
 
-        void UpdateMech()
+        // Despertador-mina: golpe seco al pegarse (el timbre continuo lo pone PlayerAlarmStuck) y alivio al callarse.
+        void UpdateAlarm()
         {
-            MechKind mech = controller.CarriedMech;
-            if (mech == lastMech) return;
-            MechKind previous = lastMech;
-            lastMech = mech;
-            if (mech != MechKind.None) Play(HapticPresets.MechPickup);
-            else
-            {
-                Play(HapticPresets.MechDelivered);
-                // El despertador por fin calla.
-                if (previous == MechKind.Clock) Play(HapticPresets.Relief);
-            }
+            bool alarm = controller.IsAlarmStuck;
+            if (alarm == lastAlarm) return;
+            lastAlarm = alarm;
+            Play(alarm ? HapticPresets.AlarmStuck : HapticPresets.Relief);
         }
 
         void UpdateTriggers()
@@ -454,10 +442,7 @@ namespace Racoon.Player
                 Haptics.ClearTrigger(lockTriggerKey);
 
             // Efectos que mandan sobre el pedal normal.
-            if (controller.IsExtintorActive)
-                Haptics.SetTrigger(controller, TriggerSide.Right, effectTriggerKey, TriggerEffect.Vibration(0, 6, 40), 4);
-
-            else if (controller.ControlsInvertedRemaining > 0f)
+            if (controller.ControlsInvertedRemaining > 0f)
             {
                 // Esponjoso e irregular: la resistencia cambia sola, como si el pedal no respondiera bien.
                 int soft = 1 + Mathf.RoundToInt(3f * Mathf.PerlinNoise(Time.unscaledTime * 2.5f, 3.1f));

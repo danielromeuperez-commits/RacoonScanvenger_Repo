@@ -179,6 +179,36 @@ namespace Racoon.VFX
             return b.Build("FX_Arc");
         }
 
+        /// <summary>
+        /// Banda recta a lo largo de X (de -halfLength a +halfLength) con los extremos redondeados (radio = halfWidth),
+        /// plano XZ y doble cara: huella del muro de espuma al apuntar. Recorrido = de un extremo al otro; degradado =
+        /// del centro de la banda (BaseColor) a los bordes (TipColor).
+        /// </summary>
+        public static Mesh Strip(float halfLength, float halfWidth, int segments = 40)
+        {
+            MeshBuilder b = new();
+            int[] inner = new int[segments + 1], middle = new int[segments + 1], outer = new int[segments + 1];
+            float straight = Mathf.Max(0f, halfLength - halfWidth);
+            for (int i = 0; i <= segments; i++)
+            {
+                float t = i / (float)segments;
+                float x = Mathf.Lerp(-halfLength, halfLength, t);
+                float cap = Mathf.Max(0f, Mathf.Abs(x) - straight) / Mathf.Max(halfWidth, 1e-4f);
+                float w = halfWidth * Mathf.Sqrt(Mathf.Max(0f, 1f - cap * cap));
+                inner[i] = b.Add(new Vector3(x, 0f, -w), Vector3.up, t, 0f, 0f, 1f);
+                middle[i] = b.Add(new Vector3(x, 0f, 0f), Vector3.up, t, 0f, 0f, 0f);
+                outer[i] = b.Add(new Vector3(x, 0f, w), Vector3.up, t, 0f, 0f, 1f);
+            }
+            for (int i = 0; i < segments; i++)
+            {
+                b.TriBoth(inner[i], middle[i], inner[i + 1]);
+                b.TriBoth(middle[i], middle[i + 1], inner[i + 1]);
+                b.TriBoth(middle[i], outer[i], middle[i + 1]);
+                b.TriBoth(outer[i], outer[i + 1], middle[i + 1]);
+            }
+            return b.Build("FX_Strip");
+        }
+
         // ---------------- Objetos 3D ----------------
 
         /// <summary>

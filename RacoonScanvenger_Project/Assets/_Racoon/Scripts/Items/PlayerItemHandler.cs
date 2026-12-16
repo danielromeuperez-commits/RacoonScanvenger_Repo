@@ -65,6 +65,8 @@ namespace Racoon.Player
         [SerializeField] Color arcColor = Color.white;
         [Tooltip("Color del arco al soltarlo detrás.")]
         [SerializeField] Color arcBehindColor = new(1f, 0.6f, 0.2f);
+        [Tooltip("Chorro del extintor cortado por algo (la espuma cae antes o no cae).")]
+        [SerializeField] Color sprayBlockedColor = new(1f, 0.35f, 0.35f);
         [Tooltip("Color del arco y del anillo cuando la asistencia del mando se engancha a un rival.")]
         [SerializeField] Color arcLockedColor = new(1f, 0.32f, 0.25f);
 
@@ -85,14 +87,20 @@ namespace Racoon.Player
         int lastCount;
         float aimHeldTime;
         // El objeto recién cogido espera a que la ruleta del HUD lo descubra (solo el nuevo, no uno que ya llevaba).
-        bool heldAwaitingReveal, sawRouletteSpin, hiddenByMech;
+        bool heldAwaitingReveal, sawRouletteSpin;
         float heldCreatedTime;
+        // Retroceso al usar un objeto que se queda en la mano (el extintor a cada disparo).
+        float heldKickTime = -99f;
+
+        // UI propia de cada objeto (ItemEffect.OwnerHudPrefab): se crea la primera vez que se equipa y se queda.
+        readonly Dictionary<GameObject, GameObject> itemHuds = new();
 
         // Apuntado (solo dueño)
         GameObject arcRoot;
         readonly List<FlatPiece> arcDots = new();
         FlatPiece landingRing;
         FlatPiece rangeRing;
+        // Variante del extintor: huella del muro en el suelo (banda + bolitas de espuma que botan encima).
         readonly List<Vector3> arcPoints = new();
 
         void Awake()
@@ -111,6 +119,7 @@ namespace Racoon.Player
         {
             inventory.EquippedItemChanged += OnEquippedItemChanged;
             inventory.ItemAdded += OnItemAdded;
+            if (controller != null) controller.onItemUsed?.AddListener(OnItemUsed);
 
             lastCount = inventory.Count;
             OnEquippedItemChanged(inventory.EquippedItem);
@@ -120,12 +129,21 @@ namespace Racoon.Player
         {
             inventory.EquippedItemChanged -= OnEquippedItemChanged;
             inventory.ItemAdded -= OnItemAdded;
+            if (controller != null) controller.onItemUsed?.RemoveListener(OnItemUsed);
+        }
+
+        // Lo usado sigue en la mano (no se ha gastado): da un culatazo.
+        void OnItemUsed(ItemData item)
+        {
+            if (item != null && item == currentItem && inventory.EquippedItem == item) heldKickTime = Time.time;
         }
 
         public override void OnDestroy()
         {
             if (arcRoot != null)
                 Destroy(arcRoot);
+            foreach (GameObject hud in itemHuds.Values)
+                if (hud != null) Destroy(hud);
 
             base.OnDestroy();
         }
@@ -179,6 +197,7 @@ namespace Racoon.Player
 
             currentHeldVisual = null;
             currentItem = item;
+            EnsureItemHud(item);
 
             if (item == null || item.heldVisualPrefab == null || itemHoldPoint == null)
                 return;
@@ -192,13 +211,27 @@ namespace Racoon.Player
             StartCoroutine(AttachNextFrame(currentHeldVisual));
         }
 
+        // UI del objeto (p. ej. el manómetro del extintor): solo para la persona que lo lleva. Una por prefab; se
+        // enseña y se esconde ella sola según lo que lleve equipado.
+        void EnsureItemHud(ItemData item)
+        {
+            GameObject prefab = item != null && item.Effect != null ? item.Effect.OwnerHudPrefab : null;
+            if (prefab == null || !IsOwner || controller == null || !controller.IsLocalHuman) return;
+            if (itemHuds.TryGetValue(prefab, out GameObject existing) && existing != null) return;
+
+            GameObject hud = Instantiate(prefab);
+            itemHuds[prefab] = hud;
+            foreach (IItemHud binder in hud.GetComponentsInChildren<IItemHud>(true))
+                binder.Bind(controller);
+        }
+
         // Copia SOLO visual: si el prefab es un objeto de red (p. ej. PF_BananaTrap) o lleva collider
         // (p. ej. PF_EnergyDrink) se le quitan scripts, física y colliders. Se queda bajo un padre desactivado
         // (sin física ni scripts arrancados) hasta que AttachNextFrame la pasa a la mano.
         //
         // No vale DestroyImmediate: en el host el objeto se recibe dentro del OnTriggerEnter de la ItemBox
         // y ahí Unity lo prohíbe; el collider se quedaba pegado al jugador y lo enganchaba en las paredes.
-        static GameObject InstantiateVisual(GameObject prefab)
+        internal static GameObject InstantiateVisual(GameObject prefab)
         {
             var holder = new GameObject("HeldVisualHolder");
             holder.SetActive(false);
@@ -230,7 +263,8 @@ namespace Racoon.Player
                 yield break;
 
             GameObject holder = visual.transform.parent.gameObject;
-            visual.transform.SetParent(itemHoldPoint, false);
+            // Los que se llevan en el cuerpo (extintor) cuelgan del jugador; el resto, del punto de objetos.
+            visual.transform.SetParent(currentItem != null && currentItem.heldOnBody ? transform : itemHoldPoint, false);
             visual.transform.localPosition = Vector3.zero;
             visual.transform.localRotation = Quaternion.identity;
             Destroy(holder);
@@ -256,19 +290,6 @@ namespace Racoon.Player
 
             Transform held = currentHeldVisual.transform;
 
-            // Llevando un objeto mecánico (extintor, despertador) el de la caja está guardado; al entregarlo vuelve.
-            if (controller != null && controller.IsCarryingMech)
-            {
-                hiddenByMech = true;
-                held.localScale = Vector3.zero;
-                return;
-            }
-            if (hiddenByMech)
-            {
-                hiddenByMech = false;
-                heldPopStart = Time.time;
-            }
-
             // Mientras la ruleta del HUD no lo ha descubierto, no se ve («sin definir»); al pararse entra con su pop.
             // Espera a ver la ruleta girar y pararse (puede arrancar unos frames tarde). Sin HUD, o si no llega a
             // girar, sale tras RevealGrace; RevealTimeout por si algo se queda colgado.
@@ -293,11 +314,20 @@ namespace Racoon.Player
             held.localScale = heldRestScale * pop;
 
             float t = Time.time;
-            held.localRotation = Quaternion.Euler(
-                Mathf.Sin(t * 2.1f) * swayDegrees * 0.6f,
-                Mathf.Sin(t * 1.3f) * swayDegrees,
-                Mathf.Sin(t * 1.7f) * swayDegrees * 0.7f);
-            held.localPosition = Vector3.up * (Mathf.Sin(t * 3.2f) * swayBob);
+            float sway = currentItem != null ? currentItem.heldSway : 1f;
+            Quaternion swayRotation = Quaternion.Euler(
+                Mathf.Sin(t * 2.1f) * swayDegrees * 0.6f * sway,
+                Mathf.Sin(t * 1.3f) * swayDegrees * sway,
+                Mathf.Sin(t * 1.7f) * swayDegrees * 0.7f * sway);
+            Vector3 offset = currentItem != null ? currentItem.heldOffset : Vector3.zero;
+            Quaternion rotation = Quaternion.Euler(currentItem != null ? currentItem.heldEuler : Vector3.zero);
+
+            // Culatazo: hacia atrás y la boca hacia arriba, y vuelve con un rebote.
+            float kick = Time.time - heldKickTime;
+            float recoil = kick < 0.35f ? Mathf.Exp(-12f * kick) * Mathf.Cos(kick * 26f) : 0f;
+
+            held.localRotation = rotation * swayRotation * Quaternion.Euler(-14f * recoil, 0f, 0f);
+            held.localPosition = offset + Vector3.up * (Mathf.Sin(t * 3.2f) * swayBob * sway) + Vector3.back * (0.06f * recoil);
         }
 
         // Usado: se encoge en el sitio (el objeto de verdad ya sale del servidor).
@@ -408,7 +438,19 @@ namespace Racoon.Player
 
             Vector3 gravity = Physics.gravity * effect.ThrowGravityScale;
 
-            for (float t = ArcStep; t <= ArcMaxTime; t += ArcStep)
+            // Chorro (extintor): línea recta de la boquilla a donde cae la espuma y, en vez del anillo de caída, un círculo
+            // del tamaño de la bola. Si algo corta el chorro, se para ahí y se pinta en rojo.
+            bool spray = effect.ContinuousUse;
+            bool sprayOk = false, sprayBlocked = false;
+            Vector3 sprayPoint = default;
+            float sprayRadius = 0f;
+            if (spray)
+            {
+                sprayOk = effect.TryGetSprayPreview(controller, controller.AimTarget, out sprayPoint, out sprayRadius, out sprayBlocked);
+                arcPoints.Add(sprayPoint + Vector3.up * 0.3f);
+            }
+
+            for (float t = ArcStep; !spray && t <= ArcMaxTime; t += ArcStep)
             {
                 Vector3 point = start + velocity * t + 0.5f * t * t * gravity;
 
@@ -429,8 +471,16 @@ namespace Racoon.Player
             // Enganchado a un rival (asistencia del mando): otro color y el anillo late más grande.
             bool locked = atTarget && controller.AimAssistTarget != null;
             Color color = behind ? arcBehindColor : locked ? arcLockedColor : arcColor;
+            if (spray && (sprayBlocked || !sprayOk)) color = sprayBlockedColor;
             Color outline = new(0.12f, 0.1f, 0.18f);
             PlaceDots(color, outline);
+
+            if (spray)
+            {
+                landed = sprayOk;
+                landing = sprayPoint;
+                landingNormal = Vector3.up;
+            }
 
             landingRing.Visible = landed;
 
@@ -440,7 +490,7 @@ namespace Racoon.Player
                     landing + landingNormal * 0.02f,
                     Quaternion.FromToRotation(Vector3.up, landingNormal));
                 float beat = locked ? 1.35f + 0.18f * Mathf.Sin(Time.time * 16f) : 1f + 0.1f * Mathf.Sin(Time.time * 10f);
-                landingRing.Transform.localScale = Vector3.one * landingRingRadius * beat;
+                landingRing.Transform.localScale = Vector3.one * (spray ? sprayRadius : landingRingRadius) * beat;
                 landingRing.Colors(color, Color.Lerp(color, Color.white, 0.5f), outline);
             }
 
@@ -499,6 +549,7 @@ namespace Racoon.Player
 
             landingRing = new FlatPiece("LandingRing", arcRoot.transform, FlatMeshes.Arc(1f, 0f, 360f, 0.12f, 0f, 40), flatMaterial, 1);
             rangeRing = new FlatPiece("RangeRing", arcRoot.transform, FlatMeshes.Arc(1f, 0f, 360f, 0.008f, 0f, 96), flatMaterial);
+
         }
 
         void HideArc()

@@ -357,7 +357,7 @@ namespace Racoon.Player
             }
 
             // Sin objeto (o con hueco y una caja al lado): Item Box. Con más rivales, los objetos valen más.
-            if (inventory != null && !inventory.IsFull && !controller.IsCarryingMech)
+            if (inventory != null && !inventory.IsFull)
             {
                 ItemBox box = NearestAvailableBox(position, out float boxDistance);
                 float boxRange = inventory.Count == 0 ? 10f + 4f * aggression + rivalCount : 4f;
@@ -399,7 +399,6 @@ namespace Racoon.Player
 
         bool WantsToSell(int pending, float fill, bool bagFull)
         {
-            if (controller.IsCarryingMech) return true;
             if (pending <= 0) return false;
             if (bagFull) return true;
 
@@ -775,7 +774,7 @@ namespace Racoon.Player
 
         void UseItems()
         {
-            if (inventory == null || controller.IsCarryingMech || AntifasCloak.IsCloaked(controller) || Time.time < nextItemTry) return;
+            if (inventory == null || AntifasCloak.IsCloaked(controller) || Time.time < nextItemTry) return;
             nextItemTry = Time.time + Random.Range(0.35f, 0.7f);
             if (inventory.IsRouletteSpinning) return;
 
@@ -858,6 +857,28 @@ namespace Racoon.Player
                 case BananaEffect:  // también el hongo (MushroomEffect hereda de BananaEffect)
                     return ThrowUrgency(effect, patience);
 
+                case AlarmMineEffect:
+                {
+                    // Mina a los pies: plantarla con un rival pisándole los talones (o pegándole), donde va a pasar.
+                    if (nearestRival == null || controller.IsAlarmStuck) return 0f;
+                    if (threatened && nearestRivalDistance < 4f) return 1f;
+                    if (nearestRivalDistance < 6f && chaseTarget != nearestRival) return 0.6f + patience;
+                    return 0f;
+                }
+
+                case FoamExtinguisherEffect:
+                {
+                    // Un toque pone el muro delante: sirve para cortarle el paso a un rival que viene de frente.
+                    PlayerController rival = nearestRival;
+                    if (rival == null || !rival.IsSpawned) return 0f;
+                    Vector3 toRival = Flat(rival.transform.position - transform.position);
+                    float distance = toRival.magnitude;
+                    if (distance < 2f || distance > 6f) return 0f;
+                    if (Vector3.Angle(Flat(transform.forward), toRival) > 35f) return 0f;
+                    bool coming = Vector3.Dot(rival.ObservedVelocity, -toRival.normalized) > 1.5f;
+                    return (threatened || coming ? 0.85f : 0.35f) + patience + (fill > 0.4f ? 0.15f : 0f);
+                }
+
                 default:
                     return nearestRivalDistance <= itemRange ? 0.75f : 0f;
             }
@@ -889,7 +910,11 @@ namespace Racoon.Player
         void PressUseItem()
         {
             input.AIPressUseItem();
-            useItemRelease = Time.time + 0.05f;  // toque = autoapuntado (mantener > manualAimDelay sería apuntar a mano)
+            // Toque = autoapuntado (mantener > manualAimDelay sería apuntar a mano). El extintor rocía mientras se
+            // mantiene: un rato, girando con el movimiento, deja un murito.
+            ItemData equipped = inventory != null ? inventory.EquippedItem : null;
+            bool continuous = equipped != null && equipped.Effect != null && equipped.Effect.ContinuousUse;
+            useItemRelease = Time.time + (continuous ? Random.Range(0.5f, 0.9f) : 0.05f);
         }
 
         void TrackHeldItem()

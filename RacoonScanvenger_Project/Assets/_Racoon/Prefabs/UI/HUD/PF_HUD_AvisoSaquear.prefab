@@ -12,6 +12,7 @@ GameObject:
   - component: {fileID: 8985757962708599820}
   - component: {fileID: 5453376263521977362}
   - component: {fileID: 8857641564817344157}
+  - component: {fileID: 8931548862522784843}
   m_Layer: 5
   m_Name: PF_HUD_AvisoSaquear
   m_TagString: Untagged
@@ -445,3 +446,26 @@ MonoBehaviour:
   headHeight: 0.55
   screenOffset: {x: -135, y: 10}
   screenMargin: 90
+--- !u!114 &8931548862522784843
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1097579191898130843}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c9b1ce1ea6494e09b14ef376c9d9aff9, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Racoon.UI.DialEmphasis
+  fill: {fileID: 2918889099034099471}
+  track: {fileID: 2123530299295138714}
+  trackTint: {r: 0.86, g: 0.83, b: 0.93, a: 1}
+  tipColor: {r: 1, g: 0.973, b: 0.925, a: 1}
+  driveFillColor: 1
+  startColor: {r: 1, g: 0.78, b: 0.2, a: 1}
+  endColor: {r: 1, g: 0.482, b: 0.525, a: 1}
+  tipSize: 0.035
+  beat: 0.06
+  flashTime: 0.35
+  flashScale: 1.35

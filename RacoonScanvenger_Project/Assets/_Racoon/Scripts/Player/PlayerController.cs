@@ -52,10 +52,10 @@ namespace Racoon.Player
 
         [Header("Estamina")]
         [SerializeField] float maxStamina = 100f;
-        [SerializeField] float staminaDrainPerSecond = 30f;
-        [SerializeField] float staminaRegenPerSecond = 20f;
+        [SerializeField] float staminaDrainPerSecond = 12f;
+        [SerializeField] float staminaRegenPerSecond = 30f;
         [Tooltip("Segundos sin correr antes de empezar a regenerar.")]
-        [SerializeField] float staminaRegenDelay = 0.75f;
+        [SerializeField] float staminaRegenDelay = 0.3f;
         [Tooltip("Si llegas a 0, no puedes volver a correr hasta recuperar este porcentaje.")]
         [SerializeField, Range(0f, 1f)] float exhaustedRecoverThreshold = 0.3f;
 
@@ -102,7 +102,7 @@ namespace Racoon.Player
         [SerializeField] float hitValidationTolerance = 1.5f;
         [SerializeField] LayerMask hitMask = ~0;
         [Tooltip("Estamina que gasta cada puñetazo (fracción de la máxima). Sin bastante estamina no se puede golpear.")]
-        [SerializeField, Range(0f, 1f)] float punchStaminaCost = 0.1f;
+        [SerializeField, Range(0f, 1f)] float punchStaminaCost = 0f;
 
         [Tooltip("Multiplicador de velocidad durante el puñetazo: va por el tren superior, así que se puede golpear andando o corriendo.")]
         [SerializeField, Range(0f, 1f)] float punchMoveMultiplier = 0.9f;
@@ -115,7 +115,7 @@ namespace Racoon.Player
         [Tooltip("Multiplicador extra del knockback del golpe cargado (encima del del golpe fuerte; 1 = como el 3º del combo).")]
         [SerializeField] float chargedKnockbackMultiplier = 1f;
         [Tooltip("Estamina extra (fracción de la máxima) del golpe cargado, sumada a Punch Stamina Cost.")]
-        [SerializeField, Range(0f, 1f)] float chargedPunchExtraStaminaCost = 0.15f;
+        [SerializeField, Range(0f, 1f)] float chargedPunchExtraStaminaCost = 0f;
         [Tooltip("Primer nivel de carga: segundos manteniendo (contando el umbral) para un golpe más fuerte que el normal " +
                  "sin llegar al cargado. 0 = sin nivel intermedio.")]
         [SerializeField, Min(0f)] float chargeTimeLevel1 = 1f;
@@ -224,9 +224,9 @@ namespace Racoon.Player
         [Tooltip("Multiplicador de dashSpeed a lo largo del dash (X: 0-1 tiempo normalizado).")]
         [SerializeField] AnimationCurve dashSpeedCurve = AnimationCurve.EaseInOut(0f, 1f, 1f, 0.4f);
         [Tooltip("Segundos de espera tras terminar un dash antes de poder hacer otro.")]
-        [SerializeField] float dashCooldown = 0.35f;
+        [SerializeField] float dashCooldown = 1f;
         [Tooltip("Estamina que gasta cada dash (fracción de la máxima). Sin bastante estamina no se puede hacer.")]
-        [SerializeField, Range(0f, 1f)] float dashStaminaCostFraction = 0.33f;
+        [SerializeField, Range(0f, 1f)] float dashStaminaCostFraction = 0.15f;
         [Tooltip("Inicio de los invincibility-frames, en segundos desde que empieza el dash.")]
         [SerializeField] float invincibilityStart = 0f;
         [Tooltip("Duración de los invincibility-frames (0 = sin invencibilidad).")]
@@ -607,16 +607,49 @@ namespace Racoon.Player
         public bool IsEnergyDrinkActive => IsOwner ? infiniteDashActive : IsServer && Time.time < serverEnergyEndTime;
         /// <summary>Solo dueño. Ha intentado usar un objeto que ahora no se puede (p. ej. otra bebida con la primera activa).</summary>
         public event Action<ItemData> ItemUseRefused;
-        /// <summary>Propulsado por el extintor. Solo tiene sentido en el dueño.</summary>
-        public bool IsExtintorActive => extintorActive;
 
-        // Objeto mecánico (extintor, despertador) que lleva hasta venderlo. Lo pone el servidor al cogerlo y lo
-        // quita al vender (PlayerLoot.ServerSellLoot). Mientras lo lleva, los objetos de las cajas no se ven ni se usan.
-        readonly NetworkVariable<byte> carriedMech = new(0);
+        // Despertador-mina pegado encima (AlarmMine): hasta cuándo, en reloj del servidor, y lo que se le frena.
+        // Lo escribe el servidor; el aspecto, el temblor y la vibración los pone PlayerAlarmStuck en cada máquina.
+        readonly NetworkVariable<double> alarmEndTime = new(0);
+        readonly NetworkVariable<float> alarmDuration = new(1f);
+        readonly NetworkVariable<float> alarmSpeedMultiplier = new(1f);
 
-        /// <summary>Objeto mecánico que lleva (None = ninguno). Todos los clientes.</summary>
-        public MechKind CarriedMech => (MechKind)carriedMech.Value;
-        public bool IsCarryingMech => carriedMech.Value != 0;
+        /// <summary>Segundos que le quedan con el despertador pegado. Todas las máquinas.</summary>
+        public float AlarmRemaining => IsSpawned ? Mathf.Max(0f, (float)(alarmEndTime.Value - Racoon.GameClock.Now)) : 0f;
+        public bool IsAlarmStuck => AlarmRemaining > 0f;
+        /// <summary>Lo que dura el despertador que lleva pegado (para barras y fundidos). Todas las máquinas.</summary>
+        public float AlarmDuration => alarmDuration.Value;
+
+        /// <summary>Solo servidor. Le pega un despertador sonando durante <paramref name="duration"/> segundos.</summary>
+        public void ServerStickAlarm(float duration, float speedMultiplier)
+        {
+            if (!IsServer || duration <= 0f) return;
+            alarmDuration.Value = duration;
+            alarmSpeedMultiplier.Value = Mathf.Clamp01(speedMultiplier);
+            alarmEndTime.Value = Racoon.GameClock.Now + duration;
+        }
+
+        // Extintor (FoamExtinguisherEffect): espuma gastada del depósito, 0 = lleno, 1 = vacío. La escribe el servidor
+        // al disparar y vuelve a 0 cuando el extintor se gasta o deja de estar en el inventario.
+        readonly NetworkVariable<float> foamSpent = new(0f);
+
+        /// <summary>Espuma que le queda al extintor (1 = lleno). Todas las máquinas.</summary>
+        public float FoamRemaining => Mathf.Clamp01(1f - foamSpent.Value);
+
+        /// <summary>Solo servidor.</summary>
+        public void ServerSetFoamSpent(float spent)
+        {
+            if (IsServer) foamSpent.Value = Mathf.Clamp01(spent);
+        }
+
+        // Sin extintor en el inventario (gastado, robado...), el próximo que coja viene lleno.
+        void ServerOnInventoryChanged()
+        {
+            if (!IsServer || foamSpent.Value <= 0f || inventory == null) return;
+            for (int slot = 0; slot < inventory.Count; slot++)
+                if (inventory.GetItemAt(slot)?.Effect is FoamExtinguisherEffect) return;
+            foamSpent.Value = 0f;
+        }
 
         // Chile (invulnerable) y hongo (controles invertidos): hasta cuándo, en reloj del servidor. Los escribe el
         // servidor; así los efectos (ItemStatusAura) y el HUD lo saben en todas las máquinas.
@@ -630,11 +663,6 @@ namespace Racoon.Player
         public float ControlsInvertedRemaining =>
             IsSpawned ? Mathf.Max(0f, (float)(controlsInvertedEndTime.Value - Racoon.GameClock.Now)) : 0f;
 
-        /// <summary>Solo servidor.</summary>
-        public void ServerSetCarriedMech(MechKind kind)
-        {
-            if (IsServer) carriedMech.Value = (byte)kind;
-        }
         /// <summary>Mantiene Usar con un objeto equipado: apuntando, lo usará al soltar. Solo tiene sentido en el dueño.</summary>
         public bool IsAimingItem => aimingItem;
         /// <summary>Apuntando con el stick hacia atrás: al soltar, el objeto cae detrás. Solo tiene sentido en el dueño.</summary>
@@ -707,6 +735,10 @@ namespace Racoon.Player
         float itemHoldTimer;
         // Mantiene Apuntar: el stick mueve el punto de caída, relativo al jugador (dueño).
         bool aimingTarget;
+        // Uso continuo (extintor): último punto rociado y espera hasta el siguiente.
+        bool hasLastSpray;
+        Vector3 lastSprayPoint;
+        float sprayTimer;
         Vector3 aimTargetOffset;
         float aimTargetRange;
         // Asistencia del mando: rival enganchado, dónde estaba el frame anterior y punto final tras el imán.
@@ -745,17 +777,6 @@ namespace Racoon.Player
         float bufferedActionTimer;
         float lastStaminaRefusedTime = float.NegativeInfinity;
 
-        [Header("Extintor")]
-        private bool extintorActive;
-        private float extintorTimer;
-        private float extintorBounceSpeed = 10f;
-        private Vector3 extintorDirection;
-        [SerializeField] float extintorTurnSpeed = 120f;
-        [SerializeField] float extintorPushCooldown = 1f;
-
-        // Diccionario para registrar cuándo fue golpeado cada jugador por última vez
-        private readonly System.Collections.Generic.Dictionary<PlayerController, float> extintorHitCooldowns = new();
-
         // Combo recibido (lo lleva el dueño de la víctima, que es quien resuelve los golpes).
         int comboHits;
         float lastHitTime = float.NegativeInfinity;
@@ -787,8 +808,8 @@ namespace Racoon.Player
 
         void Awake()
         {
-            // Modelo y efectos del objeto mecánico que lleve (no es de red: lo manda CarriedMech).
-            if (!TryGetComponent(out PlayerMechCarry _)) gameObject.AddComponent<PlayerMechCarry>();
+            // Despertador-mina pegado: modelo, temblor, sonido y vibración (no es de red: lo manda AlarmRemaining).
+            if (!TryGetComponent(out PlayerAlarmStuck _)) gameObject.AddComponent<PlayerAlarmStuck>();
             body = GetComponent<Rigidbody>();
             capsule = GetComponent<CapsuleCollider>();
             input = GetComponent<PlayerInputHandler>();
@@ -817,6 +838,7 @@ namespace Racoon.Player
             input.SetInputEnabled(IsOwner && !localInputPaused);
             if (IsOwner && !localPlayers.Contains(this)) localPlayers.Add(this);
             if (!allPlayers.Contains(this)) allPlayers.Add(this);
+            if (IsServer && inventory != null) inventory.InventoryChanged += ServerOnInventoryChanged;
             if (hitCollider != null) hitColliderOwners[hitCollider] = this;
             AnySpawned?.Invoke(this);
             if (!IsOwner) return;
@@ -841,6 +863,7 @@ namespace Racoon.Player
             input.SetInputEnabled(false);
             localPlayers.Remove(this);
             allPlayers.Remove(this);
+            if (inventory != null) inventory.InventoryChanged -= ServerOnInventoryChanged;
             if (hitCollider != null && hitColliderOwners.TryGetValue(hitCollider, out PlayerController owner) && owner == this)
                 hitColliderOwners.Remove(hitCollider);
 
@@ -882,45 +905,16 @@ namespace Racoon.Player
             float dt = Time.deltaTime;
 
             // Los efectos con duración (chile, bebida, hongo, cooldowns, i-frames) corren SIEMPRE, también dentro de
-            // una ventilación o propulsado por el extintor: si no, se congelaban y se desincronizaban con el servidor
+            // una ventilación: si no, se congelaban y se desincronizaban con el servidor
             // (p. ej. el chile seguía dando invulnerabilidad cuando el servidor ya lo daba por acabado).
             TickStatusTimers(dt);
 
-            if (extintorActive)
-            {
-                extintorTimer -= dt;
-
-                desiredVelocity = Vector3.zero;
-                moveVelocity = Vector3.zero;
-                knockbackVelocity = Vector3.zero;
-
-                // El stick dirige la propulsión (FixedUpdate gira extintorDirection hacia aquí).
-                Vector2 steer = MoveInput;
-                desiredDirection = steer.sqrMagnitude > moveDeadzone * moveDeadzone
-                    ? GetCameraRelativeDirection(steer)
-                    : Vector3.zero;
-
-                if (extintorTimer <= 0f)
-                {
-                    extintorTimer = 0f;
-                    extintorActive = false;
-                    desiredDirection = Vector3.zero;
-
-                    body.linearVelocity = new Vector3(
-                        0f,
-                        body.linearVelocity.y,
-                        0f
-                    );
-                }
-            }
-
-            // Extintor o ventilación: sin el input y la lógica de juego habituales, pero los tiempos siguen corriendo.
-            if (extintorActive || ventilationLocked)
+            // Ventilación: sin el input y la lógica de juego habituales, pero los tiempos siguen corriendo.
+            if (ventilationLocked)
             {
                 if (actionTimer > 0f) actionTimer -= dt;
                 UpdateStamina(false, dt);
                 UpdateInvulnerability();
-                if (extintorActive) return;
 
                 desiredVelocity = Vector3.zero;
                 desiredDirection = Vector3.zero;
@@ -938,7 +932,6 @@ namespace Racoon.Player
             // Si mantiene Interact, sigue saqueando automáticamente
             // cuando termina la interacción anterior.
             if (input.InteractHeld &&
-                !extintorActive &&
                 !IsInAction &&
                 !itemRecoveryRequired &&
                 !chargingPunch &&
@@ -983,8 +976,10 @@ namespace Racoon.Player
             bool upperBodyAction = IsInAction && State == PlayerState.Punch;
             // Usar un objeto tampoco frena: sale con el tren superior a velocidad completa.
             bool itemAction = IsInAction && State == PlayerState.UseItem;
+            // Con el despertador pegado no se puede correr (y anda más lento, abajo): pesa y no deja de sonar.
+            bool alarmed = IsAlarmStuck;
             bool isRunning = hasMoveInput && input.RunHeld && (!IsInAction || upperBodyAction || itemAction) &&
-                             !exhausted && stamina > 0f;
+                             !exhausted && stamina > 0f && !alarmed;
 
             UpdateStamina(isRunning, dt);
 
@@ -1015,6 +1010,7 @@ namespace Racoon.Player
                     (isRunning ? runSpeed : walkSpeed) *
                     move.magnitude *
                     WeightLerp(fullBagSpeedMultiplier);
+                if (alarmed) targetSpeed *= alarmSpeedMultiplier.Value;
                 if (upperBodyAction) targetSpeed *= punchMoveMultiplier;
                 else if (IsInAction && !itemAction) targetSpeed *= actionMoveMultiplier;
                 desiredVelocity = moveDirection * targetSpeed;
@@ -1298,6 +1294,12 @@ namespace Racoon.Player
             aimTargetRange = equipped != null && equipped.Effect != null ? equipped.Effect.MaxAimRange : 0f;
             itemHoldTimer += dt;
 
+            if (equipped != null && equipped.Effect != null && equipped.Effect.ContinuousUse)
+            {
+                UpdateContinuousUse(dt, equipped);
+                return;
+            }
+
             if (input.UseItemHeld)
             {
                 if (!aimingTarget && aimTargetRange > 0f && itemHoldTimer >= manualAimDelay)
@@ -1307,7 +1309,7 @@ namespace Racoon.Player
                                       Mathf.Min(aimTargetStartDistance, aimTargetRange);
                     ClearAimMagnet();
                     // Mando: si hay un rival delante al alcance, el punto empieza encima de él.
-                    if (!input.UsingMouse && TryFindAimStartTarget(equipped, out PlayerController startVictim))
+                    if (!input.UsingMouse && equipped.Effect.AimAssist && TryFindAimStartTarget(equipped, out PlayerController startVictim))
                     {
                         aimTargetOffset = ClampAimOffset(PredictAimPoint(equipped, startVictim) - transform.position);
                         aimMagnetTarget = startVictim;
@@ -1323,7 +1325,8 @@ namespace Racoon.Player
 
             bool hasTarget = aimingTarget;
             Vector3 target = AimTarget;
-            if (!hasTarget && aimTargetRange > 0f && TryFindAutoAimTarget(equipped, aimTargetRange, out Vector3 autoTarget))
+            if (!hasTarget && aimTargetRange > 0f && equipped != null && equipped.Effect != null && equipped.Effect.AimAssist &&
+                TryFindAutoAimTarget(equipped, aimTargetRange, out Vector3 autoTarget))
             {
                 hasTarget = true;
                 target = autoTarget;
@@ -1335,6 +1338,43 @@ namespace Racoon.Player
             CancelRecoveryInvulnerability();
             StartAction(PlayerState.UseItem, useItemDuration);
             UseItemRpc(false, hasTarget, target);
+        }
+
+        // Uso continuo (extintor): mientras se mantiene, se apunta a mano desde el primer momento y se va soltando un
+        // trozo cada vez que el punto avanza (o al empezar). Al soltar, se acaba: no hay uso «al soltar».
+        void UpdateContinuousUse(float dt, ItemData equipped)
+        {
+            ItemEffect effect = equipped.Effect;
+            if (!input.UseItemHeld)
+            {
+                aimingItem = false;
+                aimingTarget = false;
+                hasLastSpray = false;
+                ClearAimMagnet();
+                return;
+            }
+
+            if (!aimingTarget)
+            {
+                aimingTarget = true;
+                hasLastSpray = false;
+                sprayTimer = 0f;
+                ClearAimMagnet();
+                float start = effect is FoamExtinguisherEffect foam ? foam.StartDistance : aimTargetStartDistance;
+                aimTargetOffset = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized * Mathf.Min(start, aimTargetRange);
+                aimLastPlayerPosition = transform.position;
+            }
+            UpdateManualAimPoint(dt, equipped);
+
+            sprayTimer -= dt;
+            if (sprayTimer > 0f || IsInAction || FoamRemaining <= 0.001f) return;
+            if (!effect.TryGetSprayPreview(this, AimTarget, out Vector3 point, out _, out _)) return;
+            if (hasLastSpray && (point - lastSprayPoint).sqrMagnitude < effect.SpraySpacing * effect.SpraySpacing) return;
+
+            hasLastSpray = true;
+            lastSprayPoint = point;
+            sprayTimer = effect.SprayInterval;
+            SprayItemRpc(AimTarget);
         }
 
         // Ratón: el punto bajo el cursor (en el plano de los pies). Mando: el stick derecho marca dirección y distancia.
@@ -1375,7 +1415,8 @@ namespace Racoon.Player
             }
 
             aimTargetOffset = ClampAimOffset(offset);
-            UpdateAimMagnet(dt, item);
+            if (item != null && item.Effect != null && item.Effect.AimAssist) UpdateAimMagnet(dt, item);
+            else ClearAimMagnet();
             aimLastPlayerPosition = transform.position;
         }
 
@@ -1575,31 +1616,6 @@ namespace Racoon.Player
             if (!IsSpawned || !IsOwner || body.isKinematic)
                 return;
 
-            if (extintorActive)
-            {
-                Vector3 inputDir = desiredDirection;
-                inputDir.y = 0f;
-
-                if (inputDir.sqrMagnitude > 0.01f)
-                {
-                    // Gira hacia el stick a extintorTurnSpeed grados/s (curvas, no giros en seco).
-                    extintorDirection = Vector3.RotateTowards(extintorDirection, inputDir.normalized,
-                        extintorTurnSpeed * Mathf.Deg2Rad * Time.fixedDeltaTime, 0f);
-                    extintorDirection.y = 0f;
-                    extintorDirection.Normalize();
-                }
-
-                body.linearVelocity = new Vector3(
-                    extintorDirection.x * extintorBounceSpeed,
-                    body.linearVelocity.y,
-                    extintorDirection.z * extintorBounceSpeed
-                );
-
-                body.angularVelocity = Vector3.zero;
-
-                return;
-            }
-
             if (ventilationLocked)
             {
                 body.linearVelocity = Vector3.zero;
@@ -1787,170 +1803,9 @@ namespace Racoon.Player
             ClearInputBuffer();
         }
 
-        public void RequestExtintorPickup(ExtintorPickup pickup)
-        {
-            if (!IsSpawned || !IsOwner || pickup == null)
-                return;
-
-            RequestExtintorPickupRpc(
-                new NetworkObjectReference(pickup.NetworkObject)
-            );
-        }
-
-        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-        private void RequestExtintorPickupRpc(
-            NetworkObjectReference pickupReference)
-        {
-            if (!IsServer)
-                return;
-
-            if (!pickupReference.TryGet(out NetworkObject pickupObject))
-                return;
-
-            ExtintorPickup pickup =
-                pickupObject.GetComponent<ExtintorPickup>();
-
-            if (pickup == null)
-                return;
-
-            pickup.ConsumeOnServer(this);
-        }
-
-        [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
-        public void ActivateExtintorOnOwnerRpc(
-            float duration,
-            float bounceSpeed)
-        {
-            if (!IsOwner || body == null || body.isKinematic)
-                return;
-
-            extintorActive = true;
-            extintorTimer = duration;
-            extintorBounceSpeed = bounceSpeed;
-
-            actionTimer = 0f;
-            punchHitTimer = -1f;
-
-            moveVelocity = Vector3.zero;
-            knockbackVelocity = Vector3.zero;
-            desiredVelocity = Vector3.zero;
-            desiredDirection = Vector3.zero;
-
-            // Dirección aleatoria inicial
-            Vector3 direction = UnityEngine.Random.insideUnitSphere;
-            direction.y = 0f;
-
-            if (direction.sqrMagnitude < 0.01f)
-                direction = Vector3.forward;
-
-            direction.Normalize();
-
-            // Guardamos la dirección para poder reflejarla al chocar
-            extintorDirection = direction;
-
-            // Aplicamos la velocidad inicial
-            body.linearVelocity = new Vector3(
-                direction.x * extintorBounceSpeed,
-                body.linearVelocity.y,
-                direction.z * extintorBounceSpeed
-            );
-        }
-
         private void OnCollisionEnter(Collision collision)
         {
-            if (!IsOwner)
-                return;
-
-            if (!extintorActive)
-            {
-                TryCollisionBounce(collision);
-                return;
-            }
-
-            // 1. Comprobar si hemos chocado contra otro jugador
-            PlayerController otherPlayer = collision.collider.GetComponentInParent<PlayerController>();
-            if (otherPlayer != null && otherPlayer != this)
-            {
-                // Comprobamos si ya pasó el tiempo de cooldown para este jugador específico
-                if (!extintorHitCooldowns.TryGetValue(otherPlayer, out float lastHitTime) || Time.time - lastHitTime >= extintorPushCooldown)
-                {
-                    // Registramos el momento del golpe actual
-                    extintorHitCooldowns[otherPlayer] = Time.time;
-
-                    Vector3 pushDirection = (otherPlayer.transform.position - transform.position).normalized;
-                    pushDirection.y = 0f;
-                    Vector3 pushForce = pushDirection * extintorBounceSpeed * 1.2f;
-
-                    RequestExtintorPushPlayerRpc(otherPlayer.NetworkObject, pushForce);
-                }
-            }
-
-            if (collision.contactCount == 0)
-                return;
-
-            ContactPoint contact = collision.GetContact(0);
-
-            // 2. Refleja la dirección respecto a la superficie golpeada (paredes, etc.)
-            Vector3 reflected = Vector3.Reflect(
-                extintorDirection,
-                contact.normal
-            );
-
-            // Solo queremos movimiento horizontal
-            reflected.y = 0f;
-
-            if (reflected.sqrMagnitude < 0.01f)
-                return;
-
-            extintorDirection = reflected.normalized;
-            // Rebote contra la pared con el extintor: se siente igual que el choque corriendo.
-            Bumped?.Invoke();
-
-            // 3. CORRECCIÓN DE ATASCOS: Despegar ligeramente al jugador de la pared
-            transform.position += contact.normal * 0.1f;
-            body.position = transform.position;
-        }
-
-        // RPC para gestionar el empuje al otro jugador de forma segura en el servidor
-        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-        private void RequestExtintorPushPlayerRpc(NetworkObjectReference victimReference, Vector3 knockbackForce)
-        {
-            if (!IsServer)
-                return;
-
-            if (victimReference.TryGet(out NetworkObject victimObject) &&
-                victimObject.TryGetComponent(out PlayerController victim))
-            {
-                victim.ServerApplyHit(knockbackForce, this, false);
-            }
-        }
-
-        public void RequestPickupWatch(PickupWatch watch)
-        {
-            if (!IsSpawned || !IsOwner || watch == null)
-                return;
-
-            RequestPickupWatchRpc(new NetworkObjectReference(watch.NetworkObject));
-        }
-
-        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-        private void RequestPickupWatchRpc(NetworkObjectReference watchReference)
-        {
-            if (!IsServer)
-                return;
-
-            if (watchReference.TryGet(out NetworkObject watchObject) &&
-                watchObject.TryGetComponent(out PickupWatch watch))
-            {
-                watch.ConsumeOnServer(this);
-            }
-        }
-
-        private PickupWatch activeWatchEffect;
-
-        public void RegisterActiveWatch(PickupWatch watch)
-        {
-            activeWatchEffect = watch;
+            if (IsOwner) TryCollisionBounce(collision);
         }
 
         // ---------------- Input (solo dueño) ----------------
@@ -2011,7 +1866,7 @@ namespace Racoon.Player
 
         bool TryInteract()
         {
-            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || aimingTarget) return false;
+            if (IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || aimingTarget) return false;
 
             if (ventilation != null && ventilation.TryHandleInteract())
                 return true;
@@ -2027,7 +1882,7 @@ namespace Racoon.Player
         {
             // CanSwitch evita desequipar el único objeto que llevas.
             // Mientras apunta no cambia: la flecha es del objeto que tiene en la mano.
-            if (extintorActive || IsCarryingMech || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || aimingTarget || !inventory.CanSwitch ||
+            if (IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || aimingTarget || !inventory.CanSwitch ||
                 inventory.IsRouletteSpinning) return;
             StartAction(PlayerState.SwitchItem, switchItemDuration);
             SwitchItemRpc();
@@ -2041,7 +1896,7 @@ namespace Racoon.Player
         bool TryPunch()
         {
             // Tirado por un objeto no se puede golpear ni lanzar hasta levantarse.
-            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return false;
+            if (IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return false;
 
             // Con un objeto en la ruleta, Usar solo la para (HUDController): no golpea ni lanza nada.
             if (inventory.IsRouletteSpinning) return true;
@@ -2067,13 +1922,10 @@ namespace Racoon.Player
 
         bool TryUseItem()
         {
-            if (extintorActive || IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return false;
+            if (IsInAction || itemRecoveryRequired || chargingPunch || aimingItem || State.IsGrounded()) return false;
 
             // Algo se queda con la pulsación (invisible con el Antifas: robar).
             if (UseItemOverride != null && UseItemOverride()) return true;
-
-            // Llevando un objeto mecánico, los de las cajas están guardados: no se pueden usar.
-            if (IsCarryingMech) return true;
 
             // Con un objeto en la ruleta, el botón solo la para (HUDController).
             if (inventory.IsRouletteSpinning || !inventory.HasEquipped) return true;
@@ -2103,8 +1955,6 @@ namespace Racoon.Player
 
         bool TryDash()
         {
-            if (extintorActive) return true;
-
             if (itemRecoveryRequired)
             {
                 OnItemRecoveryMash();
@@ -2495,16 +2345,45 @@ namespace Racoon.Player
                 return;
             }
 
-            // Algunos se quedan en la mano al usarlos (palomitas: se encienden y hay que pasarlas pegando).
-            ItemData item = equipped != null && equipped.Effect != null && !equipped.Effect.ConsumeOnUse
-                ? equipped
-                : inventory.ServerConsumeEquipped();
+            // Algunos se quedan en la mano al usarlos (el extintor, hasta vaciar el depósito).
+            bool consumed = !(equipped != null && equipped.Effect != null && !equipped.Effect.ConsumesOnUse(this));
+            ItemData item = consumed ? inventory.ServerConsumeEquipped() : equipped;
             if (item == null) return;
+            if (consumed) ServerDiscardSpent(item);
 
             if (hasTarget) item.ServerUseAt(this, target);
             else item.ServerUse(this, dropBehind);
             ItemUsedRpc(inventory.Database.GetId(item));
         }
+
+        // Uso continuo (extintor): un trozo más. Si vacía el depósito, el objeto se gasta (sin sonido de lanzar).
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        void SprayItemRpc(Vector3 target)
+        {
+            ItemData equipped = inventory.EquippedItem;
+            if (equipped == null || equipped.Effect == null || !equipped.Effect.ContinuousUse || !equipped.CanUse(this)) return;
+            if (equipped.Effect.ServerSprayAt(this, equipped, target))
+            {
+                inventory.ServerConsumeEquipped();
+                ServerDiscardSpent(equipped);
+            }
+        }
+
+        // Objetos gastados que se quedan tirados (lata, extintor vacío): cada máquina suelta su copia visual.
+        void ServerDiscardSpent(ItemData item)
+        {
+            if (item == null || !item.leaveOnFloorWhenSpent || item.heldVisualPrefab == null) return;
+            Vector3 position = item.heldOnBody
+                ? transform.TransformPoint(item.heldOffset)
+                : transform.position + Vector3.up * 0.6f - transform.forward * 0.2f;
+            Quaternion rotation = item.heldOnBody ? transform.rotation * Quaternion.Euler(item.heldEuler) : UnityEngine.Random.rotation;
+            Vector3 toss = (-transform.forward * 1.2f + transform.right * UnityEngine.Random.Range(-1f, 1f) + Vector3.up * 2f);
+            ItemDiscardedRpc(inventory.Database.GetId(item), position, rotation, toss);
+        }
+
+        [Rpc(SendTo.Everyone, InvokePermission = RpcInvokePermission.Server)]
+        void ItemDiscardedRpc(int itemId, Vector3 position, Quaternion rotation, Vector3 toss) =>
+            Racoon.Items.DiscardedItem.Spawn(inventory.Database.Get(itemId), position, rotation, toss);
 
         [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
         void ItemUseRefusedRpc(int itemId) => ItemUseRefused?.Invoke(inventory.Database.Get(itemId));

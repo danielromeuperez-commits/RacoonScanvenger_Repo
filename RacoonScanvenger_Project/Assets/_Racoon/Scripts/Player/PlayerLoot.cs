@@ -274,16 +274,7 @@ namespace Racoon.Player
             }
 
             if (pendingPoints.Value <= 0)
-            {
-                // Bolsa vacía pero con un objeto mecánico encima: se entrega igualmente (sin puntos).
-                if (TryGetComponent(out PlayerController carrier) && carrier.IsCarryingMech)
-                {
-                    carrier.ServerSetCarriedMech(MechKind.None);
-                    carriedWeight.Value = 0f;
-                    return true;
-                }
                 return false;
-            }
 
             int sold = pendingPoints.Value;
             bankedPoints.Value += sold;
@@ -292,10 +283,6 @@ namespace Racoon.Player
             carriedWeight.Value = 0f;
             bag.Clear();
             ServerSyncItemCount();
-
-            // Se entrega también el objeto mecánico que llevara (extintor, despertador): deja de sonar y se va.
-            if (TryGetComponent(out PlayerController controller))
-                controller.ServerSetCarriedMech(MechKind.None);
 
             return true;
         }

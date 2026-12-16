@@ -72,9 +72,7 @@ public class SellPoint : MonoBehaviour, IRepeatableInteractable
         if (!player.TryGetComponent(out PlayerLoot playerLoot))
             return false;
 
-        // También con la bolsa vacía si lleva un objeto mecánico (p. ej. le han hecho soltarlo todo de un golpe):
-        // si no, no había forma de quitarse el despertador sonando.
-        return playerLoot.PendingPoints > 0 || player.IsCarryingMech;
+        return playerLoot.PendingPoints > 0;
     }
 
     /// <summary>

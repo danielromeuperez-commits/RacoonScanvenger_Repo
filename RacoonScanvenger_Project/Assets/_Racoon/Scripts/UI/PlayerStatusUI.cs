@@ -13,8 +13,8 @@ namespace Racoon.UI
     /// rueda de estamina de Breath of the Wild, en el estilo P5 pastel: amarillo dorado, se llena con los puntos sin
     /// vender hasta BagCapacity (100) y tiene una marca en FullWeightPoints (80), donde el peso llega a su máximo.
     /// Llena, late y dice «¡LLENA!»; si intenta saquear así, tiembla. Se ve mientras lleva algo en la bolsa.
-    /// Dentro del anillo, el número de objetos que lleva (PlayerLoot.BagItemCount): cuenta de uno en uno, cada objeto
-    /// nuevo da un golpe de escala con destello y giro; al perder objetos tiembla en rojo; llena, late en rojo.
+    /// Dentro del anillo, los puntos que ganará al vender (PlayerLoot.PendingPoints): cuenta hasta el valor nuevo,
+    /// cada botín nuevo da un golpe de escala con destello y giro; al perder botín tiembla en rojo; llena, late en rojo.
     /// También crea el anillo de estamina del suelo (StaminaFloorRing) bajo el jugador.
     ///
     /// Montaje: en la raíz de PF_HUD_EstadoJugador (un Canvas Screen Space - Camera), anidado dentro de cada prefab de
@@ -40,17 +40,19 @@ namespace Racoon.UI
         public RectTransform weightMark;
         public Image weightMarkImage;
         public P5Text bagLabel;
-        [Tooltip("Número de objetos en la bolsa, en el centro del anillo.")]
+        [Tooltip("Puntos que ganará al vender, en el centro del anillo.")]
         public TMP_Text bagCount;
 
-        [Header("Contador de objetos")]
+        [Header("Contador de puntos")]
         [SerializeField] Color countColor = Color.white;
         [SerializeField] Color countFlashColor = new(1f, 0.86f, 0.3f);
         [SerializeField] Color countLostColor = new(1f, 0.35f, 0.4f);
         [SerializeField] Color countOutlineColor = new(0.294f, 0.263f, 0.4f);
         [Range(0f, 1f)] [SerializeField] float countOutline = 0.28f;
-        [Tooltip("Segundos entre cada paso de la cuenta (sube o baja de uno en uno).")]
-        [SerializeField] float countStepTime = 0.07f;
+        [Tooltip("Segundos entre cada paso de la cuenta.")]
+        [SerializeField] float countStepTime = 0.035f;
+        [Tooltip("Pasos que tarda la cuenta en llegar al valor nuevo (sube de varios en varios si el salto es grande).")]
+        [SerializeField] int countSteps = 8;
 
         [Header("Estamina en el suelo")]
         [Tooltip("PF_VFX_StaminaRing: se crea al empezar y sigue al jugador local.")]
@@ -105,7 +107,7 @@ namespace Racoon.UI
         Vector3 bagScale, bagLabelScale, countScale = Vector3.one;
 
         // Contador de objetos
-        int countShown, countWanted;
+        int countShown, countWanted, countFrom;
         float countNextStep, countBump = -10f, countLost = -10f, countTilt;
 
         float bagShown, bagAlpha, bagShake = -10f, nextColorTry, youShownSince = -1f;
@@ -258,11 +260,22 @@ namespace Racoon.UI
             }
         }
 
-        // El número cuenta de uno en uno hasta los objetos que lleva; cada paso, un golpe
+        // El número cuenta hasta los puntos que ganará al vender; cada botín nuevo, un golpe
         void UpdateCount(float time, bool full)
         {
             if (bagCount == null) return;
-            countWanted = Mathf.Max(0, loot.BagItemCount);
+            int wanted = Mathf.Max(0, loot.PendingPoints);
+            if (wanted != countWanted)
+            {
+                if (wanted > countWanted)
+                {
+                    countBump = time;
+                    countTilt = Random.Range(8f, 16f) * (Random.value < 0.5f ? -1f : 1f);
+                }
+                else if (wanted > 0) countLost = time;
+                countFrom = countShown;
+                countWanted = wanted;
+            }
             if (countWanted == 0 && countShown != 0)
             {
                 // Vendido o bolsa vacía: a cero sin cuenta atrás (el anillo ya se está yendo)
@@ -271,16 +284,10 @@ namespace Racoon.UI
             }
             if (countShown != countWanted && time >= countNextStep)
             {
-                bool up = countWanted > countShown;
-                countShown += up ? 1 : -1;
+                int step = Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(countWanted - countFrom) / (float)Mathf.Max(1, countSteps)));
+                countShown = countWanted > countShown ? Mathf.Min(countWanted, countShown + step) : Mathf.Max(countWanted, countShown - step);
                 countNextStep = time + countStepTime;
                 bagCount.text = countShown.ToString();
-                if (up)
-                {
-                    countBump = time;
-                    countTilt = Random.Range(8f, 16f) * (Random.value < 0.5f ? -1f : 1f);
-                }
-                else countLost = time;
             }
 
             var rect = bagCount.rectTransform;

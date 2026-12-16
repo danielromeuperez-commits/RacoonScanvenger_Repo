@@ -27,7 +27,7 @@ namespace Racoon.Player
         [Tooltip("Multiplica todos los efectos de este jugador.")]
         [SerializeField, Range(0f, 2f)] float intensity = 1f;
 
-        // Jerarquía (priority, más alto gana): golpes 80-90 > suelo/mareo 70 > dar golpes 60-65 > hongo 55 > extintor 45 >
+        // Jerarquía (priority, más alto gana): golpes 80-90 > suelo/mareo 70 > dar golpes 60-65 > hongo 55 > despertador 45 >
         // bebida 40 > (partida: racha 30, poco tiempo 50) > agotado 20 > dash 15 > correr 10.
         [Header("Recibir golpes")]
         [SerializeField] CameraFXProfile lightHit = new(0.25f, decayPower: 2.2f)
@@ -119,12 +119,14 @@ namespace Racoon.Player
             tint = new Color(0.62f, 0.95f, 0.4f, 0.12f), pulseRate = 0.8f, pulseDepth = 0.55f,
         };
 
-        [Header("Extintor")]
-        [Tooltip("Continuo mientras le propulsa el extintor.")]
-        [SerializeField] CameraFXProfile extintor = new(1f)
+        [Header("Despertador pegado")]
+        [Tooltip("Continuo mientras lleva pegado un despertador-mina: borde rojo que late con el timbre y parpadeo. " +
+                 "El temblor de cámara lo pone PlayerAlarmStuck.")]
+        [SerializeField] CameraFXProfile alarm = new(1f)
         {
-            priority = 45, duck = 0.2f, fadeIn = 0.2f, fadeOut = 0.4f,
-            fov = 0.08f, speedLines = 0.6f, edge = 0.4f, edgeColor = new Color(0.9f, 0.95f, 1f), flicker = 0.3f,
+            priority = 45, duck = 0.2f, fadeIn = 0.1f, fadeOut = 0.4f,
+            edge = 0.55f, edgeColor = new Color(1f, 0.35f, 0.35f), flicker = 0.35f, pulseRate = 7f, pulseDepth = 0.6f,
+            chromatic = 0.5f,
         };
 
         // Colores del HUD: amarillo de acento #FFD36E y crema #FFF8EC (contorno: tinta, en CameraFX.InkColor).
@@ -158,11 +160,11 @@ namespace Racoon.Player
         readonly object tiredKey = new();
         readonly object groundedKey = new();
         readonly object dizzyKey = new();
-        readonly object extintorKey = new();
+        readonly object alarmKey = new();
         readonly object energyKey = new();
         readonly object sporedKey = new();
         object[] keys;
-        object[] Keys => keys ??= new[] { runKey, tiredKey, groundedKey, dizzyKey, extintorKey, energyKey, sporedKey };
+        object[] Keys => keys ??= new[] { runKey, tiredKey, groundedKey, dizzyKey, alarmKey, energyKey, sporedKey };
 
         // Golpes entre cualquier jugador (para el hit confirm hay que escuchar también al rival).
         readonly Dictionary<PlayerController, (UnityAction<PlayerController, int> light, UnityAction<PlayerController> heavy)>
@@ -248,7 +250,7 @@ namespace Racoon.Player
             Continuous(tiredKey, tired, controller.IsExhausted, 1.5f);
             Continuous(groundedKey, grounded, state == PlayerState.Knockdown, 3f);
             Continuous(dizzyKey, dizzy, state == PlayerState.Downed, 2f);
-            Continuous(extintorKey, extintor, controller.IsExtintorActive, 4f);
+            Continuous(alarmKey, alarm, controller.IsAlarmStuck, 4f);
             Continuous(sporedKey, spored, controller.ControlsInvertedRemaining > 0f, 2f);
 
             bool energizedNow = controller.IsEnergized;

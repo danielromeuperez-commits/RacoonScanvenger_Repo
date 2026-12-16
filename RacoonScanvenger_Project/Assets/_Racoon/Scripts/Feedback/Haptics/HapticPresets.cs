@@ -395,16 +395,11 @@ namespace Racoon.Feedback.Vibration
             E(0.55f, 0.75f, 0.001f, 0.05f, 0.09f, 2.2f, lowHz: 110f, highHz: 520f))
             .With(T(B, Kick(6), 0.06f));
 
-        // ================= Objetos mecánicos =================
+        // ================= Despertador-mina =================
 
-        /// <summary>Coges un objeto mecánico: peso.</summary>
-        public static readonly HapticCue MechPickup = new HapticCue("MechPickup",
-            E(0.75f, 0.30f, 0.002f, 0.06f, 0.10f, 2f, lowHz: 70f, highHz: 240f))
-            .With(T(B, Kick(6), 0.06f));
-
-        /// <summary>Lo entregas: "clonc" de dejarlo.</summary>
-        public static readonly HapticCue MechDelivered = new HapticCue("MechDelivered",
-            E(0.80f, 0.55f, 0.001f, 0.07f, 0.12f, 2.2f, lowHz: 75f, highHz: 260f))
+        /// <summary>Pisas un despertador-mina y se te pega: golpe seco con peso (luego entra el timbre continuo).</summary>
+        public static readonly HapticCue AlarmStuck = new HapticCue("AlarmStuck",
+            E(0.85f, 0.55f, 0.001f, 0.06f, 0.12f, 2.2f, lowHz: 75f, highHz: 260f))
             .With(T(B, Kick(7), 0.07f));
 
         /// <summary>Alivio: el despertador por fin calla (oleada suave que se va).</summary>

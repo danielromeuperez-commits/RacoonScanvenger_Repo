@@ -1,0 +1,49 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 59b4b7badf13d2d488ed27cb538841f8, type: 3}
+  m_Name: ITEM_AlarmMine
+  m_EditorClassIdentifier: Assembly-CSharp::Racoon.Items.ItemData
+  displayName: Despertador trampa
+  icon: {fileID: 0}
+  heldVisualPrefab: {fileID: 6604425311328393069, guid: 88c60b281a7be724bb894db805c6aa58, type: 3}
+  heldOnBody: 0
+  heldOffset: {x: 0, y: 0, z: 0}
+  heldEuler: {x: 0, y: 0, z: 0}
+  heldSway: 1
+  rarityColor: {r: 1, g: 0.32, b: 0.3, a: 1}
+  boxWeightLeader: 1
+  boxWeightLast: 1
+  boxMinBehindLeader: 0
+  boxMinPointsBehindLeader: 0
+  boxOnlyForLast: 0
+  boxOnePerMatch: 0
+  effect:
+    rid: 5194531998325800961
+  useSfx:
+    clips: []
+    volume: 1
+    pitchVariation: 0.06
+    spatialBlend: 0
+  references:
+    version: 2
+    RefIds:
+    - rid: 5194531998325800961
+      type: {class: AlarmMineEffect, ns: Racoon.Items, asm: Assembly-CSharp}
+      data:
+        minePrefab: {fileID: 3160527587937022777, guid: 1a57f13d0201e5b48879d89759b77117, type: 3}
+        armDelay: 1.5
+        stuckDuration: 6
+        stuckSpeedMultiplier: 0.5
+        lifetime: 60
+        groundMask:
+          serializedVersion: 2
+          m_Bits: 9

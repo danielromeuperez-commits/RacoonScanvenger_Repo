@@ -1,0 +1,60 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 59b4b7badf13d2d488ed27cb538841f8, type: 3}
+  m_Name: ITEM_Extinguisher
+  m_EditorClassIdentifier: Assembly-CSharp::Racoon.Items.ItemData
+  displayName: Extintor
+  icon: {fileID: 0}
+  heldVisualPrefab: {fileID: 7574532755038123091, guid: 6f4b103b60e1782489c5b4a7382e3bf4, type: 3}
+  heldOnBody: 1
+  heldOffset: {x: 0.25, y: 0.3, z: 0.34}
+  heldEuler: {x: 0, y: 0, z: 0}
+  heldSway: 0.15
+  leaveOnFloorWhenSpent: 1
+  rarityColor: {r: 0.55, g: 0.86, b: 0.95, a: 1}
+  boxWeightLeader: 1
+  boxWeightLast: 1
+  boxMinBehindLeader: 0
+  boxMinPointsBehindLeader: 0
+  boxOnlyForLast: 0
+  boxOnePerMatch: 0
+  effect:
+    rid: 5194531998325800960
+  useSfx:
+    clips: []
+    volume: 0.8
+    pitchVariation: 0.06
+    spatialBlend: 0
+  references:
+    version: 2
+    RefIds:
+    - rid: 5194531998325800960
+      type: {class: FoamExtinguisherEffect, ns: Racoon.Items, asm: Assembly-CSharp}
+      data:
+        wallPrefab: {fileID: 3995626803306620545, guid: d78c72ad3e6aa5f41babd658bcd816e2, type: 3}
+        foamGaugePrefab: {fileID: 8451706973658079828, guid: 8fe1cee574718604e88051e5fa10d239, type: 3}
+        blobCost: 0.0625
+        blobRadius: 0.42
+        wallHeight: 1
+        blobSpacing: 0.5
+        blobInterval: 0.07
+        wallDuration: 20
+        tapDistance: 1.4
+        maxAimRange: 3.5
+        minAimRange: 0.8
+        groundMask:
+          serializedVersion: 2
+          m_Bits: 9
+        blockMask:
+          serializedVersion: 2
+          m_Bits: 4294966971
+        nozzleOffset: {x: 0.25, y: 0.3, z: 0.34}

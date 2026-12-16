@@ -87,6 +87,7 @@ GameObject:
   - component: {fileID: 6219421304162880060}
   - component: {fileID: 9102153961917977920}
   - component: {fileID: 4574468659412294459}
+  - component: {fileID: 854261164378574700}
   m_Layer: 5
   m_Name: PF_HUD_AvisoMachacar
   m_TagString: Untagged
@@ -183,9 +184,9 @@ MonoBehaviour:
   labelText: {fileID: 6565206714717879530}
   label: "\xA1MACHACA!"
   doneLabel: "\xA1ARRIBA!"
-  fillStart: {r: 1, g: 0.878, b: 0.541, a: 1}
+  fillStart: {r: 1, g: 0.78, b: 0.2, a: 1}
   fillFull: {r: 1, g: 0.482, b: 0.525, a: 1}
-  fillReady: {r: 1, g: 1, b: 1, a: 1}
+  fillReady: {r: 0.294, g: 0.263, b: 0.4, a: 1}
   burstFlash: {r: 1, g: 0.678, b: 0.439, a: 1}
   pressSquash: 0.2
   idleHintRate: 3.5
@@ -532,3 +533,26 @@ MonoBehaviour:
   chapaAlFinal: 0
   chapaArriba: 0
   separacionChapa: 8
+--- !u!114 &854261164378574700
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1183812242269576272}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c9b1ce1ea6494e09b14ef376c9d9aff9, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Racoon.UI.DialEmphasis
+  fill: {fileID: 6885065508709811420}
+  track: {fileID: 3693202740135355139}
+  trackTint: {r: 0.86, g: 0.83, b: 0.93, a: 1}
+  tipColor: {r: 1, g: 0.973, b: 0.925, a: 1}
+  driveFillColor: 0
+  startColor: {r: 1, g: 0.78, b: 0.2, a: 1}
+  endColor: {r: 1, g: 0.482, b: 0.525, a: 1}
+  tipSize: 0.035
+  beat: 0.06
+  flashTime: 0.35
+  flashScale: 1.35

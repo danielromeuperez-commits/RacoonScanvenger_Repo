@@ -17,6 +17,20 @@ namespace Racoon.Items
                  "(p. ej. PF_BananaTrap), PlayerItemHandler le quita física, colliders y scripts: solo queda la malla.")]
         public GameObject heldVisualPrefab;
 
+        [Tooltip("Dónde va el modelo equipado. false = en el punto de objetos del jugador (ItemHoldPoint, flotando a su " +
+                 "espalda). true = pegado al propio jugador en Held Offset (p. ej. el extintor, bajo el brazo y apuntando " +
+                 "adelante: así la espuma sale de su boquilla).")]
+        public bool heldOnBody;
+        [Tooltip("Posición (m) y giro (grados) del modelo: respecto al punto de objetos, o al jugador si Held On Body " +
+                 "(+Z delante, +Y arriba, +X a su derecha).")]
+        public Vector3 heldOffset;
+        public Vector3 heldEuler;
+        [Tooltip("Balanceo en reposo de este objeto (1 = el normal). El extintor apenas se mueve: si no, la boquilla bailaba.")]
+        [Range(0f, 1f)] public float heldSway = 1f;
+
+        [Tooltip("Al gastarse, su modelo cae al suelo y se queda tirado (la lata de la bebida, el extintor vacío). Solo visual.")]
+        public bool leaveOnFloorWhenSpent;
+
         [Tooltip("Color del objeto: destello al pararse la ruleta del HUD.")]
         public Color rarityColor = Color.white;
 
