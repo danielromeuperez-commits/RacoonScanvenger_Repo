@@ -689,6 +689,17 @@ PrefabInstance:
     m_AddedGameObjects: []
     m_AddedComponents: []
   m_SourcePrefab: {fileID: 100100000, guid: 5e412763d989a614881ad77bc42120e2, type: 3}
+--- !u!114 &203206564 stripped
+MonoBehaviour:
+  m_CorrespondingSourceObject: {fileID: 2398579294907894211, guid: 5e412763d989a614881ad77bc42120e2, type: 3}
+  m_PrefabInstance: {fileID: 203206563}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 692873412cd06b049bc0b02cbffd3063, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::LoadingScreen
 --- !u!1 &332557005
 GameObject:
   m_ObjectHideFlags: 0
@@ -3884,6 +3895,10 @@ PrefabInstance:
       propertyPath: gameSceneName
       value: SCN_Level_Lightning
       objectReference: {fileID: 0}
+    - target: {fileID: -8742558273962548880, guid: f8636e61bb9304a4c94bb4bce9c65956, type: 3}
+      propertyPath: loadingScreen
+      value: 
+      objectReference: {fileID: 203206564}
     - target: {fileID: -8742558273962548880, guid: f8636e61bb9304a4c94bb4bce9c65956, type: 3}
       propertyPath: menuCanvasGroup
       value: 
