@@ -539,7 +539,7 @@ MonoBehaviour:
       m_Calls:
       - m_Target: {fileID: 733809620}
         m_TargetAssemblyTypeName: MainMenu, Assembly-CSharp
-        m_MethodName: Singleplayer
+        m_MethodName: SinglePlayer
         m_Mode: 1
         m_Arguments:
           m_ObjectArgument: {fileID: 0}
@@ -3911,6 +3911,10 @@ PrefabInstance:
       propertyPath: firstSelectedButton
       value: 
       objectReference: {fileID: 2051957737}
+    - target: {fileID: -8742558273962548880, guid: f8636e61bb9304a4c94bb4bce9c65956, type: 3}
+      propertyPath: singlePlayerSceneName
+      value: SCN_SinglePlayer
+      objectReference: {fileID: 0}
     - target: {fileID: 4130605362715180219, guid: f8636e61bb9304a4c94bb4bce9c65956, type: 3}
       propertyPath: m_Name
       value: PF_MainMenuManager

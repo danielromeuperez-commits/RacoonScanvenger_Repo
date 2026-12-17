@@ -9,7 +9,7 @@ namespace Racoon.Network
     /// (SCN_MainMenu → escena de juego).
     ///  - Online: como siempre (Relay), 2 jugadores, cada uno en su equipo.
     ///  - LocalShared: multijugador local en UNA pantalla (cámara compartida), de 2 a 4 personas, un dispositivo cada una.
-    ///  - Singleplayer: una partida normal (con reloj) con UNA sola persona, sin IA.
+    ///  - Singleplayer: partida normal (con reloj) con 1 o 2 personas, sin IA.
     ///  - Training: escena de entrenamiento con 1 o 2 personas en la misma pantalla, sin IA ni tiempo límite.
     /// En los modos locales el equipo hace de host sin aceptar conexiones de fuera y crea a todos los jugadores él mismo.
     /// </summary>
@@ -32,7 +32,8 @@ namespace Racoon.Network
         public const int MaxLocalSharedPlayers = 2;
 
         /// <summary>Máximo de jugadores en total del modo actual (el multijugador local tiene su propio tope).</summary>
-        public static int MaxPlayersForMode => Mode == GameMode.LocalShared ? MaxLocalSharedPlayers : MaxLocalPlayers;
+        public static int MaxPlayersForMode => Mode == GameMode.LocalShared ? MaxLocalSharedPlayers
+            : Mode == GameMode.Singleplayer ? MaxSingleplayerPlayers : MaxLocalPlayers;
 
         /// <summary>Un jugador de una partida local: personaje, si es IA y (si es persona) su dispositivo.</summary>
         public sealed class LocalSlot
@@ -46,7 +47,7 @@ namespace Racoon.Network
 
         static int playerCount = MinPlayers;
 
-        /// <summary>Personas en el multijugador local. 2-4 (singleplayer es siempre 1; entrenamiento, <see cref="TrainingPlayers"/>).</summary>
+        /// <summary>Personas en el multijugador local. 2-4 (singleplayer y entrenamiento tienen su propio contador).</summary>
         public static int PlayerCount
         {
             get => playerCount;
@@ -56,8 +57,18 @@ namespace Racoon.Network
         /// <summary>Partida sin red real (todos los jugadores los crea este equipo).</summary>
         public static bool IsLocalMatch => Mode != GameMode.Online;
 
-        /// <summary>Un jugador: una sola persona, sin IA ni rivales.</summary>
+        /// <summary>Singleplayer: 1 o 2 personas, sin IA y con reloj de partida.</summary>
         public static bool IsSingleplayer => Mode == GameMode.Singleplayer;
+
+        public const int MaxSingleplayerPlayers = 2;
+        static int singleplayerPlayers = 1;
+
+        /// <summary>Personas en singleplayer (1-2), cada una con su dispositivo si son 2.</summary>
+        public static int SingleplayerPlayers
+        {
+            get => singleplayerPlayers;
+            set => singleplayerPlayers = Mathf.Clamp(value, 1, MaxSingleplayerPlayers);
+        }
 
         /// <summary>Entrenamiento: 1 o 2 personas, sin IA y sin reloj de partida.</summary>
         public static bool IsTraining => Mode == GameMode.Training;
@@ -76,7 +87,8 @@ namespace Racoon.Network
         /// Varias personas miran la misma pantalla: los efectos de cámara de un solo jugador no se ven (solo los que
         /// afectan a todos: tiempo, eventos, final de partida...).
         /// </summary>
-        public static bool SharedScreen => Mode == GameMode.LocalShared || (Mode == GameMode.Training && trainingPlayers > 1);
+        public static bool SharedScreen => Mode == GameMode.LocalShared || (Mode == GameMode.Training && trainingPlayers > 1)
+            || (Mode == GameMode.Singleplayer && singleplayerPlayers > 1);
 
         /// <summary>Los jugadores de la partida local en orden (P1, P2...). Vacía en online.</summary>
         public static readonly List<LocalSlot> Slots = new();
@@ -87,6 +99,7 @@ namespace Racoon.Network
             Mode = GameMode.Online;
             playerCount = MinPlayers;
             trainingPlayers = 1;
+            singleplayerPlayers = 1;
             Slots.Clear();
         }
 

@@ -184,13 +184,13 @@ public class ConnectionMenu : MonoBehaviour
     Button joinLocalButton;
     TMP_Text localTitleText;
 
-    // Un jugador: una sola persona, sin IA. No hay nada que preparar: va directo a elegir personaje.
+    // Singleplayer: 1 o 2 personas, sin IA y con reloj. Usa la preparación del modo entrenamiento.
     static bool IsSingleplayer => GameSession.IsSingleplayer;
     // Entrenamiento: como el multijugador local (cada persona se une con su dispositivo) pero de 1 a 2, sin IA ni reloj.
     static bool IsTraining => GameSession.IsTraining;
-    int LocalHumans => IsSingleplayer ? 1 : IsTraining ? GameSession.TrainingPlayers : GameSession.PlayerCount;
+    int LocalHumans => IsSingleplayer ? GameSession.SingleplayerPlayers : IsTraining ? GameSession.TrainingPlayers : GameSession.PlayerCount;
     // Plazas de la preparación (dispositivos que se pueden unir).
-    int SetupSlots => IsTraining ? GameSession.TrainingPlayers : GameSession.PlayerCount;
+    int SetupSlots => LocalHumans;
 
     // ============================================================
     // INICIO
@@ -557,19 +557,11 @@ public class ConnectionMenu : MonoBehaviour
         localPicks.Clear();
         joinedDevices.Clear();
 
-        if (IsSingleplayer)
-        {
-            localStep = LocalStep.Characters;
-            localBrowse = FirstUnlocked(0, 1);
-        }
-        else
-        {
-            // Revancha: los mismos mandos de la partida anterior; si no, quien ha navegado el menú es P1.
-            foreach (GameSession.LocalSlot slot in GameSession.Slots)
-                if (!slot.isAI && slot.device != null && slot.device.added) TryJoin(slot.device);
-            if (joinedDevices.Count == 0) TryJoin(InputDeviceTracker.LastUsedDevice ?? (InputDevice)Keyboard.current);
-            StartJoinListener();
-        }
+        // Revancha: los mismos mandos de la partida anterior; si no, quien ha navegado el menú es P1.
+        foreach (GameSession.LocalSlot slot in GameSession.Slots)
+            if (!slot.isAI && slot.device != null && slot.device.added) TryJoin(slot.device);
+        if (joinedDevices.Count == 0) TryJoin(InputDeviceTracker.LastUsedDevice ?? (InputDevice)Keyboard.current);
+        StartJoinListener();
     }
 
     void LeaveLocal()
@@ -595,14 +587,11 @@ public class ConnectionMenu : MonoBehaviour
                 Refresh();
                 return;
             }
-            // Singleplayer no tiene preparación: sale al menú principal (abajo).
-            if (!IsSingleplayer)
-            {
-                localStep = LocalStep.Setup;
-                StartJoinListener();
-                Refresh();
-                return;
-            }
+            // Sin personajes confirmados, vuelve a la preparación del modo local.
+            localStep = LocalStep.Setup;
+            StartJoinListener();
+            Refresh();
+            return;
         }
 
         // Sin paso anterior: singleplayer y entrenamiento vuelven al menú principal; local, a la elección de modo.
@@ -635,7 +624,7 @@ public class ConnectionMenu : MonoBehaviour
     // Una persona por dispositivo: un mando cada una o el teclado (con su ratón).
     void TryJoin(InputDevice device)
     {
-        if (localStep != LocalStep.Setup || IsSingleplayer || device == null) return;
+        if (localStep != LocalStep.Setup || device == null) return;
         if (device is Mouse) device = Keyboard.current;
         if (device is not Gamepad && device is not Keyboard) return;
         if (joinedDevices.Contains(device) || joinedDevices.Count >= SetupSlots) return;
@@ -648,7 +637,12 @@ public class ConnectionMenu : MonoBehaviour
     {
         if (localStep != LocalStep.Setup) return;
         if (AudioManager.Instance != null) AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
-        if (IsTraining)
+        if (IsSingleplayer)
+        {
+            // Singleplayer: 1 → 2 → 1.
+            GameSession.SingleplayerPlayers = GameSession.SingleplayerPlayers >= GameSession.MaxSingleplayerPlayers ? 1 : GameSession.SingleplayerPlayers + 1;
+        }
+        else if (IsTraining)
         {
             // Entrenamiento: 1 → 2 → 1.
             GameSession.TrainingPlayers = GameSession.TrainingPlayers >= GameSession.MaxTrainingPlayers ? 1 : GameSession.TrainingPlayers + 1;
@@ -727,7 +721,7 @@ public class ConnectionMenu : MonoBehaviour
     }
 
     // ============================================================
-    // SELECCIÓN SIMULTÁNEA (multijugador local de 2 y entrenamiento de 2)
+    // SELECCIÓN SIMULTÁNEA (multijugador local, singleplayer y entrenamiento de 2)
     // ============================================================
     // Cada persona en su lado (J1 a la izquierda, J2 a la derecha), eligiendo a la vez con SU dispositivo: sus
     // flechas, su LISTO. No se puede repetir personaje: el que ya ha confirmado uno lo deja OCUPADO para el otro.
@@ -745,7 +739,7 @@ public class ConnectionMenu : MonoBehaviour
     int simStartFrame = -1;
 
     bool SimultaneousPick =>
-        localStep == LocalStep.Characters && !IsSingleplayer && LocalHumans == SimPlayers &&
+        localStep == LocalStep.Characters && LocalHumans == SimPlayers &&
         joinedDevices.Count >= SimPlayers;
 
     void BeginSimultaneousPick()
@@ -990,9 +984,9 @@ public class ConnectionMenu : MonoBehaviour
             {
                 characterIndex = localPicks[i],
                 isAI = false,
-                // Singleplayer: cambia al último dispositivo usado, como en online. Local: el suyo y ningún otro.
-                // Entrenamiento con una persona: como singleplayer (cualquier dispositivo).
-                device = IsSingleplayer || (IsTraining && LocalHumans == 1) || i >= joinedDevices.Count
+                // Singleplayer y entrenamiento con una persona: cualquier dispositivo, como en online.
+                // Con dos personas, cada una usa su propio dispositivo.
+                device = ((IsSingleplayer || IsTraining) && LocalHumans == 1) || i >= joinedDevices.Count
                     ? null : joinedDevices[i],
             });
         }
@@ -1079,7 +1073,7 @@ public class ConnectionMenu : MonoBehaviour
     {
         int count = SetupSlots;
 
-        SetLabel(localTitleText, Loc.T(IsTraining ? "lobby.training.title" : "lobby.localmp.title"));
+        SetLabel(localTitleText, Loc.T(IsSingleplayer ? "lobby.single.title" : IsTraining ? "lobby.training.title" : "lobby.localmp.title"));
         if (hostLocalButton != null)
             SetLabel(hostLocalButton.GetComponentInChildren<TMP_Text>(), Loc.F("lobby.playercount", count));
         if (joinLocalButton != null)
@@ -1093,9 +1087,10 @@ public class ConnectionMenu : MonoBehaviour
         SetActive(waitingPlayerText, true);
         SetLabel(waitingPlayerText != null ? waitingPlayerText.GetComponent<TMP_Text>() : null,
             IsTraining && count == 1 ? Loc.T("lobby.training.info")
+            : IsSingleplayer && count == 1 ? Loc.T("lobby.single.title")
             : Loc.T("lobby.pressjoin"));
 
-        bool showDevices = !(IsTraining && count == 1);
+        bool showDevices = !((IsTraining || IsSingleplayer) && count == 1);
         SetActive(hostIPAddressText != null ? hostIPAddressText.gameObject : null, showDevices);
         if (showDevices && hostIPAddressText != null)
         {

@@ -9,7 +9,7 @@ public class MainMenu : MonoBehaviour
     [Header("Escenas")]
     [SerializeField] string gameSceneName = "SCN_Level_Polish";
     [SerializeField] string trainingSceneName = "SCN_TrainingMode";
-    [SerializeField] string singlePlayerSceneName = "SCN_Level_SinglePlayer";
+    [SerializeField] string singlePlayerSceneName = "SCN_SinglePlayer";
 
     [Header("Pantalla de carga")]
     [SerializeField] LoadingScreen loadingScreen;
@@ -273,21 +273,18 @@ public class MainMenu : MonoBehaviour
         if (AudioManager.Instance != null)
             AudioManager.Instance.PlaySFX(23);
 
+        Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Singleplayer);
         NavigateToScene(singlePlayerSceneName);
     }
 
     // ============================================================
-    // UN JUGADOR (una sola persona, sin IA)
+    // SINGLEPLAYER (compatibilidad con los botones que usan el nombre anterior)
     // ============================================================
 
     public void Singleplayer()
     {
-        if (AudioManager.Instance != null)
-            AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
-
-        // La escena de juego abre directamente la selección de personaje.
-        Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Singleplayer);
-        LoadGameScene();
+        // Ambos nombres llevan a la misma escena y establecen el mismo modo.
+        SinglePlayer();
     }
 
     void LoadGameScene()
