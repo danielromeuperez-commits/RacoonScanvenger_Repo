@@ -200,6 +200,16 @@ public class MatchResultUI : MonoBehaviour
             localId = ulong.MaxValue - 2;
         }
 
+        // Un jugador: no hay a quién ganar; solo el final, tu personaje y tus puntos.
+        if (GameSession.IsSingleplayer)
+        {
+            draw = true;
+            result1 = result2 = 0;
+            title = Loc.T("match.over");
+            color = victoryColor;
+            ShowSoloSlot();
+        }
+
         Show(title, color,
             (p1.Item2, p1.Item1 == localId, result1, p1.Item1),
             (p2.Item2, p2.Item1 == localId, result2, p2.Item1), draw);
@@ -214,6 +224,15 @@ public class MatchResultUI : MonoBehaviour
             int result = draw ? 0 : player.PlayerKey == winnerClientId ? 1 : -1;
             PlayerHaptics.Of(player)?.OnMatchResult(result, winnerColor);
         }
+    }
+
+    // Un jugador: sin el hueco del rival y el tuyo en el centro. La escena se recarga al salir, no hay que deshacerlo.
+    void ShowSoloSlot()
+    {
+        if (player2.animator != null) player2.animator.gameObject.SetActive(false);
+        if (player1.animator == null) return;
+        var slot = (RectTransform)player1.animator.transform;
+        slot.anchoredPosition = new Vector2(0f, slot.anchoredPosition.y);
     }
 
     void HandleInputMode()

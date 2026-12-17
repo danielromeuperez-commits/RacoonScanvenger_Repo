@@ -9,7 +9,7 @@ namespace Racoon.Network
     /// (SCN_MainMenu → escena de juego).
     ///  - Online: como siempre (Relay), 2 jugadores, cada uno en su equipo.
     ///  - LocalShared: multijugador local en UNA pantalla (cámara compartida), de 2 a 4 personas, un dispositivo cada una.
-    ///  - Singleplayer: una persona contra la IA, de 2 a 4 jugadores en total.
+    ///  - Singleplayer: una partida normal (con reloj) con UNA sola persona, sin IA.
     ///  - Training: escena de entrenamiento con 1 o 2 personas en la misma pantalla, sin IA ni tiempo límite.
     /// En los modos locales el equipo hace de host sin aceptar conexiones de fuera y crea a todos los jugadores él mismo.
     /// </summary>
@@ -22,12 +22,6 @@ namespace Racoon.Network
             Singleplayer = 2,
             Training = 3,
         }
-
-        /// <summary>
-        /// Bloqueo temporal: el botón de un jugador (contra la IA) del menú principal no hace nada hasta nuevo
-        /// aviso. Poner a false para volver a abrirlo. (El multijugador local del Connection Menu ya está abierto.)
-        /// </summary>
-        public static readonly bool LocalModesLocked = true;
 
         public const int MinPlayers = 2;
         public const int MaxLocalPlayers = 4;
@@ -52,7 +46,7 @@ namespace Racoon.Network
 
         static int playerCount = MinPlayers;
 
-        /// <summary>Jugadores en total (personas + IA) de la partida local. 2-4.</summary>
+        /// <summary>Personas en el multijugador local. 2-4 (singleplayer es siempre 1; entrenamiento, <see cref="TrainingPlayers"/>).</summary>
         public static int PlayerCount
         {
             get => playerCount;
@@ -61,6 +55,9 @@ namespace Racoon.Network
 
         /// <summary>Partida sin red real (todos los jugadores los crea este equipo).</summary>
         public static bool IsLocalMatch => Mode != GameMode.Online;
+
+        /// <summary>Un jugador: una sola persona, sin IA ni rivales.</summary>
+        public static bool IsSingleplayer => Mode == GameMode.Singleplayer;
 
         /// <summary>Entrenamiento: 1 o 2 personas, sin IA y sin reloj de partida.</summary>
         public static bool IsTraining => Mode == GameMode.Training;
@@ -97,7 +94,7 @@ namespace Racoon.Network
         {
             Mode = mode;
             Slots.Clear();
-            // Al pasar a un modo con menos plazas (p. ej. de 4 contra la IA al local), se ajusta.
+            // Al pasar a un modo con menos plazas, se ajusta.
             playerCount = Mathf.Clamp(playerCount, MinPlayers, MaxPlayersForMode);
         }
 

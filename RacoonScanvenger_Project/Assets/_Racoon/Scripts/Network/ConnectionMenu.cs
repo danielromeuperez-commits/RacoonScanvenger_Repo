@@ -184,7 +184,8 @@ public class ConnectionMenu : MonoBehaviour
     Button joinLocalButton;
     TMP_Text localTitleText;
 
-    bool IsSingleplayer => GameSession.Mode == GameSession.GameMode.Singleplayer;
+    // Un jugador: una sola persona, sin IA. No hay nada que preparar: va directo a elegir personaje.
+    static bool IsSingleplayer => GameSession.IsSingleplayer;
     // Entrenamiento: como el multijugador local (cada persona se une con su dispositivo) pero de 1 a 2, sin IA ni reloj.
     static bool IsTraining => GameSession.IsTraining;
     int LocalHumans => IsSingleplayer ? 1 : IsTraining ? GameSession.TrainingPlayers : GameSession.PlayerCount;
@@ -556,7 +557,12 @@ public class ConnectionMenu : MonoBehaviour
         localPicks.Clear();
         joinedDevices.Clear();
 
-        if (!IsSingleplayer)
+        if (IsSingleplayer)
+        {
+            localStep = LocalStep.Characters;
+            localBrowse = FirstUnlocked(0, 1);
+        }
+        else
         {
             // Revancha: los mismos mandos de la partida anterior; si no, quien ha navegado el menú es P1.
             foreach (GameSession.LocalSlot slot in GameSession.Slots)
@@ -586,17 +592,20 @@ public class ConnectionMenu : MonoBehaviour
             {
                 localBrowse = localPicks[^1];
                 localPicks.RemoveAt(localPicks.Count - 1);
+                Refresh();
+                return;
             }
-            else
+            // Singleplayer no tiene preparación: sale al menú principal (abajo).
+            if (!IsSingleplayer)
             {
                 localStep = LocalStep.Setup;
-                if (!IsSingleplayer) StartJoinListener();
+                StartJoinListener();
+                Refresh();
+                return;
             }
-            Refresh();
-            return;
         }
 
-        // Desde la preparación: singleplayer y entrenamiento vuelven al menú principal; local, a la elección de modo.
+        // Sin paso anterior: singleplayer y entrenamiento vuelven al menú principal; local, a la elección de modo.
         if (IsSingleplayer || IsTraining)
         {
             LeaveLocal();
@@ -653,7 +662,7 @@ public class ConnectionMenu : MonoBehaviour
         Refresh();
     }
 
-    bool LocalSetupReady => IsSingleplayer || joinedDevices.Count >= SetupSlots;
+    bool LocalSetupReady => joinedDevices.Count >= SetupSlots;
 
     /// <summary>BTN_JoinLocal: con todos unidos, pasa a elegir personajes.</summary>
     public void ConfirmLocalSetup()
@@ -988,8 +997,8 @@ public class ConnectionMenu : MonoBehaviour
             });
         }
 
-        // El resto, IA con personajes al azar (primero los que nadie lleva).
-        int totalPlayers = IsTraining ? GameSession.Slots.Count : GameSession.PlayerCount;
+        // El resto, IA con personajes al azar (primero los que nadie lleva). Singleplayer y entrenamiento: sin IA.
+        int totalPlayers = IsSingleplayer || IsTraining ? GameSession.Slots.Count : GameSession.PlayerCount;
         for (int i = GameSession.Slots.Count; i < totalPlayers; i++)
         {
             int pick = RandomAICharacter(used);
@@ -1070,7 +1079,7 @@ public class ConnectionMenu : MonoBehaviour
     {
         int count = SetupSlots;
 
-        SetLabel(localTitleText, Loc.T(IsTraining ? "lobby.training.title" : IsSingleplayer ? "lobby.single.title" : "lobby.localmp.title"));
+        SetLabel(localTitleText, Loc.T(IsTraining ? "lobby.training.title" : "lobby.localmp.title"));
         if (hostLocalButton != null)
             SetLabel(hostLocalButton.GetComponentInChildren<TMP_Text>(), Loc.F("lobby.playercount", count));
         if (joinLocalButton != null)
@@ -1083,11 +1092,10 @@ public class ConnectionMenu : MonoBehaviour
         // Texto de ayuda, quién se ha unido (con qué) y cuántos faltan.
         SetActive(waitingPlayerText, true);
         SetLabel(waitingPlayerText != null ? waitingPlayerText.GetComponent<TMP_Text>() : null,
-            IsSingleplayer ? Loc.F("lobby.single.info", count - 1)
-            : IsTraining && count == 1 ? Loc.T("lobby.training.info")
+            IsTraining && count == 1 ? Loc.T("lobby.training.info")
             : Loc.T("lobby.pressjoin"));
 
-        bool showDevices = !IsSingleplayer && !(IsTraining && count == 1);
+        bool showDevices = !(IsTraining && count == 1);
         SetActive(hostIPAddressText != null ? hostIPAddressText.gameObject : null, showDevices);
         if (showDevices && hostIPAddressText != null)
         {
@@ -1143,7 +1151,7 @@ public class ConnectionMenu : MonoBehaviour
         if (localPreviewImage != null) localPreviewImage.color = locked ? TakenShade : Color.white;
         if (localPreview != null) localPreview.Show(selected);
 
-        // Al lado: lo que ha elegido el jugador anterior (en singleplayer, nada: los rivales son la IA).
+        // Al lado: lo que ha elegido el jugador anterior (en singleplayer, nada: no hay rivales).
         PlayerCharacterDefinition previous = localPicks.Count > 0 && roster != null ? roster.Get(localPicks[^1]) : null;
         if (rivalPreview != null) rivalPreview.Show(previous);
         if (rivalPortraitImage != null)
@@ -1153,14 +1161,14 @@ public class ConnectionMenu : MonoBehaviour
         }
         if (rivalNameText != null)
             rivalNameText.text = IsTraining && previous == null ? Loc.T("lobby.training.info")
-                : IsSingleplayer ? Loc.F("lobby.vsai", GameSession.PlayerCount - 1)
+                : IsSingleplayer ? Loc.T("lobby.single.title")
                 : previous != null ? Loc.F("lobby.slotpicked", localPicks.Count, previous.DisplayName) : "";
 
         if (readyStatusText != null) readyStatusText.text = Loc.F("lobby.playersready", localPicks.Count, LocalHumans);
         if (localReadyText != null) localReadyText.text = Loc.F("lobby.slotchoosing", turn + 1);
         if (rivalReadyText != null)
             rivalReadyText.text = IsTraining && LocalHumans == 1 ? Loc.T("lobby.training.info")
-                : IsSingleplayer ? Loc.F("lobby.vsai", GameSession.PlayerCount - 1) : "";
+                : "";
 
         bool canChange = !localStarting;
         if (previousCharacterButton != null) previousCharacterButton.interactable = canChange;

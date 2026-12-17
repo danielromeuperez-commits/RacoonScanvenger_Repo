@@ -661,6 +661,8 @@ MonoBehaviour:
   pawLifetime: {x: 1.2, y: 0.8}
   pawPoolSize: 24
   pawToeOut: 8
+  heavyBagDustExtra: 1
+  heavyBagDustSize: 0.5
 --- !u!114 &4841924835749199425
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1086,6 +1088,9 @@ MonoBehaviour:
   punchChargeTime: 2
   chargedKnockbackMultiplier: 1
   chargedPunchExtraStaminaCost: 0
+  chargeTimeLevel1: 1
+  level1KnockbackMultiplier: 1.4
+  level1ComboHits: 2
   manualAimDelay: 0.18
   aimTargetStartDistance: 4
   aimTargetMinDistance: 1.3
@@ -1175,6 +1180,17 @@ MonoBehaviour:
     volume: 1
     pitchVariation: 0.06
     spatialBlend: 0
+  chargeLevel1Sfx:
+    clips: []
+    volume: 1
+    pitchVariation: 0.06
+    spatialBlend: 0
+  perfectDodgeStaminaRefund: 0.2
+  perfectDodgeSfx:
+    clips: []
+    volume: 1
+    pitchVariation: 0.06
+    spatialBlend: 0
   slipMomentumMultiplier: 1.4
   slipMinSpeed: 3
   slipDamping: 2.5
@@ -1199,8 +1215,6 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls: []
   ventilationLocked: 0
-  extintorTurnSpeed: 360
-  extintorPushCooldown: 5
 --- !u!114 &6877927705847804177
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1235,6 +1249,8 @@ MonoBehaviour:
   bigSackBlendShape: Saco_Grande
   sackSmoothTime: 0.25
   sackFillExponent: 1.3
+  hitFreezeTime: 0.06
+  heavyHitFreezeTime: 0.1
 --- !u!136 &4584103816076866246
 CapsuleCollider:
   m_ObjectHideFlags: 0
@@ -1379,6 +1395,7 @@ MonoBehaviour:
   landingRingRadius: 0.3
   arcColor: {r: 1, g: 1, b: 1, a: 1}
   arcBehindColor: {r: 1, g: 0.6, b: 0.2, a: 1}
+  sprayBlockedColor: {r: 1, g: 0.35, b: 0.35, a: 1}
   arcLockedColor: {r: 1, g: 0.32, b: 0.25, a: 1}
   switchSfx:
     clips: []

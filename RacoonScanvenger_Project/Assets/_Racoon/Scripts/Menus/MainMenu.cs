@@ -277,18 +277,15 @@ public class MainMenu : MonoBehaviour
     }
 
     // ============================================================
-    // UN JUGADOR (contra la IA)
+    // UN JUGADOR (una sola persona, sin IA)
     // ============================================================
 
     public void Singleplayer()
     {
-        // Bloqueado hasta nuevo aviso: el botón no hace nada.
-        if (Racoon.Network.GameSession.LocalModesLocked) return;
-
         if (AudioManager.Instance != null)
             AudioManager.Instance.PlaySFX(SfxId.ButtonUI);
 
-        // La escena de juego abre directamente la preparación: número de jugadores (tú + IA) y personaje.
+        // La escena de juego abre directamente la selección de personaje.
         Racoon.Network.GameSession.SetMode(Racoon.Network.GameSession.GameMode.Singleplayer);
         LoadGameScene();
     }

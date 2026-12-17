@@ -191,13 +191,14 @@ public class MatchTimer : NetworkBehaviour
 
         // Gana quien más puntos ha vendido. Si los primeros empatan, desempata lo que llevan en la bolsa sin vender;
         // si también empatan, es empate. La identidad es PlayerController.PlayerKey (OwnerClientId en online, hueco
-        // en local). El juego es como mínimo 1 contra 1: con menos de 2 jugadores no hay resultado.
+        // en local). Fuera de un jugador el juego es como mínimo
+        // 1 contra 1: con menos de 2 jugadores no hay resultado.
         var players = new System.Collections.Generic.List<PlayerLoot>();
         foreach (PlayerController controller in PlayerController.All)
             if (controller != null && controller.TryGetComponent(out PlayerLoot loot))
                 players.Add(loot);
 
-        if (players.Count < 2)
+        if (players.Count < (Racoon.Network.GameSession.IsSingleplayer ? 1 : 2))
         {
             Debug.LogWarning("No hay suficientes jugadores para determinar un ganador.");
             return;
