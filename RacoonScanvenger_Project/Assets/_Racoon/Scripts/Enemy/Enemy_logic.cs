@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.AI;
 using Unity.Netcode;
@@ -9,23 +10,51 @@ using Racoon.Items;
 [RequireComponent(typeof(NavMeshAgent))]
 public class Enemy_logic : NetworkBehaviour
 {
-    [Header("PATRULLA")]
-    [SerializeField] Transform[] patrolPoints;
-    [SerializeField] float patrolSpeed = 2f;
-    [SerializeField] float pointReachDistance = 0.5f;
+    public enum EnemyState
+    {
+        IdleAtPost,
+        MiniPatrol,
+        Investigating,
+        Chasing,
+        ReturningToPost,
+        Stunned
+    }
 
-    [Header("PUNTOS CLAVE")]
-    [SerializeField] float keyPointWaitTime = 3f;
+    [Header("PUESTO FIJO")]
+    [Tooltip("Opcional. Si se deja vacío, usará la posición inicial al spawnear.")]
+    [SerializeField] Transform homePoint;
+    [SerializeField] float postReachDistance = 0.6f;
+    [SerializeField] float returnToPostDelay = 1.5f;
+    [Tooltip("Si está activo, al volver a su puesto gira hacia la orientación de Home Point o inicial.")]
+    [SerializeField] bool alignRotationAtPost = true;
 
-    [Header("DETECCIÓN")]
+    [Header("MINI-PATRULLA ALEATORIA")]
+    [SerializeField] Transform[] miniPatrolPoints;
+    [SerializeField] float miniPatrolSpeed = 2.2f;
+    [SerializeField] float miniPatrolReachDistance = 0.6f;
+    [Tooltip("Cada cuántos segundos comprueba si inicia una mini-patrulla estando en el puesto.")]
+    [SerializeField, Min(0.2f)] float miniPatrolCheckInterval = 4f;
+    [Tooltip("Probabilidad (0 a 1) de iniciar una mini-patrulla en cada chequeo. Mantener baja para que sea poco común.")]
+    [SerializeField, Range(0f, 1f)] float miniPatrolChance = 0.15f;
+    [SerializeField, Min(0f)] float miniPatrolWaitAtPoint = 1.5f;
+
+    [Header("AVISO POR ACCIONES DEL PLAYER")]
+    [Tooltip("Si está activo, escucharán cuando un player robe/recoja loot en un LootPoint.")]
+    [SerializeField] bool listenToLootSteal = true;
+    [Tooltip("Probabilidad (0 a 1) de generar un punto de investigación cuando un player usa un objeto.")]
+    [SerializeField, Range(0f, 1f)] float itemUseAlertChance = 0.5f;
+    [Tooltip("Radio máximo (en metros) alrededor de la acción para generar el punto en el suelo.")]
+    [SerializeField, Min(0.5f)] float alertPointScatterRadius = 3f;
+    [Tooltip("Radio máximo para buscar suelo válido en el NavMesh alrededor del punto generado.")]
+    [SerializeField, Min(0.5f)] float navMeshSampleRadius = 2.5f;
+    [SerializeField] float investigateSpeed = 3.2f;
+    [SerializeField] float investigateReachDistance = 0.6f;
+    [SerializeField, Min(0f)] float investigateWaitTime = 2.5f;
+
+    [Header("DETECCIÓN Y ATAQUE")]
     [SerializeField] float detectionRange = 10f;
-
-    [Header("PERSECUCIÓN")]
-    [SerializeField] float chaseSpeed = 3f;
+    [SerializeField] float chaseSpeed = 4.2f;
     [SerializeField] float attackRange = 1.5f;
-
-    [Header("VUELTA A PATRULLA")]
-    [SerializeField] float returnToPatrolDelay = 1.5f;
 
     [Header("STUN Y LOOT")]
     [SerializeField] float stunDuration = 2f;
@@ -35,736 +64,539 @@ public class Enemy_logic : NetworkBehaviour
     [Tooltip("Fracción del loot sin vender que suelta el jugador cuando le golpea este enemigo (ej. 0.6 = 60%).")]
     [SerializeField, Range(0f, 1f)] float enemyHitDropFraction = 0.6f;
 
-    // =========================================================
-    // COMPONENTES
-    // =========================================================
+    [Header("DEBUG")]
+    [SerializeField] bool debugLogs = true;
 
     Rigidbody rb;
     NavMeshAgent agent;
 
-    // =========================================================
-    // PLAYER OBJETIVO
-    // =========================================================
+    Vector3 homePosition;
+    Quaternion homeRotation;
+    Vector3 investigateTarget;
+    Transform activeMiniPatrolPoint;
+
+    EnemyState currentState = EnemyState.IdleAtPost;
 
     PlayerController targetPlayer;
     PlayerInputHandler targetInput;
     Rigidbody targetRigidbody;
     PlayerLoot targetLoot;
 
-    // =========================================================
-    // ESTADO
-    // =========================================================
-
-    int currentPoint;
-
-    bool chasing;
-    bool waitingAtPoint;
-    bool stunned;
-
     float lastStunTime = -Mathf.Infinity;
+    float miniPatrolCheckTimer;
 
-    // Solo lectura (lo usa la IA del singleplayer, PlayerAIBrain). Valores del servidor.
-    public bool IsChasing => chasing;
-    /// <summary>Acaba de pillar a alguien y está quieto: no persigue a nadie.</summary>
-    public bool IsStunning => stunned;
+    Coroutine stateRoutine;
+    Coroutine stunCoroutine;
+
+    readonly HashSet<PlayerController> subscribedPlayers = new();
+
+    public bool IsChasing => currentState == EnemyState.Chasing;
+    public bool IsStunning => currentState == EnemyState.Stunned;
     public PlayerController Target => targetPlayer;
     public float DetectionRange => detectionRange;
     public float AttackRange => attackRange;
-
-    // =========================================================
-    // COROUTINES
-    // =========================================================
-
-    Coroutine waitCoroutine;
-    Coroutine stunCoroutine;
-    Coroutine returnPatrolCoroutine;
-
-    // =========================================================
-    // AWAKE
-    // =========================================================
+    public EnemyState CurrentState => currentState;
 
     void Awake()
     {
         rb = GetComponent<Rigidbody>();
         agent = GetComponent<NavMeshAgent>();
 
-        // El NavMeshAgent controla el movimiento.
         rb.isKinematic = true;
         rb.useGravity = false;
-
-        rb.constraints =
-            RigidbodyConstraints.FreezeRotationX |
-            RigidbodyConstraints.FreezeRotationZ;
+        rb.constraints = RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
 
         agent.updatePosition = true;
         agent.updateRotation = true;
-
-        agent.speed = patrolSpeed;
         agent.stoppingDistance = 0.1f;
-    }
 
-    // =========================================================
-    // NETWORK
-    // =========================================================
+        CaptureHomeTransform();
+    }
 
     public override void OnNetworkSpawn()
     {
         base.OnNetworkSpawn();
 
-        // SOLO EL SERVIDOR CONTROLA LA IA.
         if (!IsServer)
         {
-            // El cliente no mueve el NavMeshAgent.
             agent.isStopped = true;
             agent.enabled = false;
-
             return;
         }
 
-        Debug.Log(
-            $"[{name}] ENEMY SPAWNED EN SERVIDOR"
-        );
+        CaptureHomeTransform();
 
-        // Comprobar puntos de patrulla.
-        if (patrolPoints == null ||
-            patrolPoints.Length == 0)
-        {
-            Debug.LogError(
-                $"[{name}] NO TIENE PUNTOS DE PATRULLA",
-                this
-            );
-
-            return;
-        }
-
-        // Comprobar NavMesh.
         if (!agent.isOnNavMesh)
         {
-            Debug.LogError(
-                $"[{name}] NO ESTÁ SOBRE EL NAVMESH",
-                this
-            );
-
-            return;
-        }
-
-        currentPoint = 0;
-
-        GoToCurrentPoint();
-    }
-
-    // =========================================================
-    // UPDATE
-    // =========================================================
-
-    void Update()
-    {
-        if (!IsServer)
-            return;
-
-        if (stunned)
-            return;
-
-        // =====================================================
-        // BUSCAR JUGADOR MÁS CERCANO
-        // =====================================================
-
-        FindClosestPlayer();
-
-        // =====================================================
-        // SI ESTAMOS ESPERANDO PARA VOLVER A PATRULLA
-        // =====================================================
-
-        if (returnPatrolCoroutine != null)
-        {
-            // Si un jugador vuelve a entrar en rango
-            // durante la pausa, reanudamos persecución.
-            if (targetPlayer != null)
+            if (NavMesh.SamplePosition(homePosition, out NavMeshHit hit, navMeshSampleRadius, NavMesh.AllAreas))
             {
-                float distanceToTarget =
-                    Vector3.Distance(
-                        transform.position,
-                        targetPlayer.transform.position
-                    );
-
-                if (distanceToTarget <= detectionRange)
-                {
-                    StopReturnToPatrol();
-
-                    StartChasing();
-
-                    return;
-                }
-            }
-
-            // Mientras esperamos no hacemos nada más.
-            return;
-        }
-
-        // =====================================================
-        // NO HAY PLAYER CERCA
-        // =====================================================
-
-        if (targetPlayer == null)
-        {
-            if (chasing)
-            {
-                StartReturnToPatrol();
+                agent.Warp(hit.position);
+                homePosition = hit.position;
             }
             else
             {
-                PatrolMovement();
+                Debug.LogError($"[{name}] NO ESTÁ SOBRE EL NAVMESH", this);
+                return;
             }
-
-            return;
         }
-
-        // =====================================================
-        // DISTANCIA AL PLAYER
-        // =====================================================
-
-        float distance = Vector3.Distance(
-            transform.position,
-            targetPlayer.transform.position
-        );
-
-        // =====================================================
-        // PLAYER DENTRO DEL RANGO
-        // =====================================================
-
-        if (!chasing &&
-            distance <= detectionRange)
+        else if (NavMesh.SamplePosition(homePosition, out NavMeshHit homeHit, navMeshSampleRadius, NavMesh.AllAreas))
         {
-            StartChasing();
+            homePosition = homeHit.position;
         }
 
-        // =====================================================
-        // PLAYER FUERA DEL RANGO
-        // =====================================================
-
-        if (chasing &&
-            distance > detectionRange)
-        {
-            StartReturnToPatrol();
-
-            return;
-        }
-
-        // =====================================================
-        // PERSECUCIÓN
-        // =====================================================
-
-        if (chasing)
-        {
-            ChasePlayer(distance);
-
-            return;
-        }
-
-        // =====================================================
-        // PATRULLA
-        // =====================================================
-
-        PatrolMovement();
+        SubscribeWorldEvents();
+        EnterIdleAtPost();
     }
 
-    // =========================================================
-    // PATRULLA
-    // =========================================================
-
-    void PatrolMovement()
+    public override void OnNetworkDespawn()
     {
-        if (stunned)
-            return;
+        base.OnNetworkDespawn();
+        UnsubscribeWorldEvents();
+        StopStateRoutine();
 
-        if (chasing)
-            return;
-
-        if (returnPatrolCoroutine != null)
-            return;
-
-        if (waitingAtPoint)
-            return;
-
-        if (patrolPoints == null ||
-            patrolPoints.Length == 0)
-            return;
-
-        if (!agent.enabled)
-            return;
-
-        if (!agent.isOnNavMesh)
-            return;
-
-        Transform point =
-            patrolPoints[currentPoint];
-
-        if (point == null)
+        if (stunCoroutine != null)
         {
-            NextPoint();
-
-            return;
-        }
-
-        // Comprobar si hemos llegado.
-        if (!agent.pathPending &&
-            agent.remainingDistance <= pointReachDistance)
-        {
-            OnPointReached();
+            StopCoroutine(stunCoroutine);
+            stunCoroutine = null;
         }
     }
 
-    // =========================================================
-    // IR AL PUNTO ACTUAL
-    // =========================================================
-
-    void GoToCurrentPoint()
+    void CaptureHomeTransform()
     {
-        if (!IsServer)
-            return;
-
-        // Cancelar pausa de vuelta a patrulla.
-        if (returnPatrolCoroutine != null)
+        if (homePoint != null)
         {
-            StopCoroutine(returnPatrolCoroutine);
-
-            returnPatrolCoroutine = null;
+            homePosition = homePoint.position;
+            homeRotation = homePoint.rotation;
         }
-
-        if (patrolPoints == null ||
-            patrolPoints.Length == 0)
-            return;
-
-        if (patrolPoints[currentPoint] == null)
-            return;
-
-        if (!agent.enabled ||
-            !agent.isOnNavMesh)
-            return;
-
-        waitingAtPoint = false;
-
-        agent.isStopped = false;
-        agent.speed = patrolSpeed;
-        agent.stoppingDistance = 0.1f;
-
-        agent.SetDestination(
-            patrolPoints[currentPoint].position
-        );
-
-        Debug.Log(
-            $"[{name}] → PUNTO {currentPoint}"
-        );
+        else
+        {
+            homePosition = transform.position;
+            homeRotation = transform.rotation;
+        }
     }
 
-    // =========================================================
-    // PUNTO ALCANZADO
-    // =========================================================
-
-    void OnPointReached()
+    void SubscribeWorldEvents()
     {
-        if (waitingAtPoint)
-            return;
+        LootPoint.LootGrabbed -= HandleLootGrabbed;
+        LootPoint.LootGrabbed += HandleLootGrabbed;
 
-        PatrolPoint patrolPoint =
-            patrolPoints[currentPoint]
-                .GetComponent<PatrolPoint>();
+        PlayerController.AnySpawned -= OnPlayerSpawned;
+        PlayerController.AnySpawned += OnPlayerSpawned;
 
-        // -----------------------------------------------------
-        // PUNTO NORMAL
-        // -----------------------------------------------------
-
-        if (patrolPoint == null ||
-            !patrolPoint.isKeyPoint)
+        for (int i = 0; i < PlayerController.All.Count; i++)
         {
-            NextPoint();
-
-            return;
+            RegisterPlayerEvents(PlayerController.All[i]);
         }
-
-        // -----------------------------------------------------
-        // PUNTO CLAVE
-        // -----------------------------------------------------
-
-        waitCoroutine =
-            StartCoroutine(
-                WaitAtKeyPoint(
-                    patrolPoint.waitTime
-                )
-            );
     }
 
-    // =========================================================
-    // ESPERAR EN PUNTO CLAVE
-    // =========================================================
-
-    IEnumerator WaitAtKeyPoint(float waitTime)
+    void UnsubscribeWorldEvents()
     {
-        waitingAtPoint = true;
+        LootPoint.LootGrabbed -= HandleLootGrabbed;
+        PlayerController.AnySpawned -= OnPlayerSpawned;
 
-        StopEnemy();
-
-        Debug.Log(
-            $"[{name}] PUNTO CLAVE → ESPERANDO {waitTime} SEGUNDOS"
-        );
-
-        float timer = 0f;
-
-        while (timer < waitTime)
+        foreach (PlayerController player in subscribedPlayers)
         {
-            // Comprobar si hay un jugador cerca.
-            if (targetPlayer != null &&
-                !stunned)
+            if (player == null) continue;
+            player.onItemUsed.RemoveListener(HandlePlayerItemUsed);
+        }
+
+        subscribedPlayers.Clear();
+    }
+
+    void OnPlayerSpawned(PlayerController player)
+    {
+        if (!IsServer || player == null) return;
+        RegisterPlayerEvents(player);
+    }
+
+    void RegisterPlayerEvents(PlayerController player)
+    {
+        if (player == null || !subscribedPlayers.Add(player)) return;
+        player.onItemUsed.AddListener(HandlePlayerItemUsed);
+    }
+
+    void HandleLootGrabbed(LootPoint lootPoint, PlayerController player)
+    {
+        if (!IsServer || !listenToLootSteal || lootPoint == null || !lootPoint.AlertEnemiesOnSteal)
+            return;
+
+        if (player != null && !player.IsTargetable)
+            return;
+
+        Vector3 origin = lootPoint.transform.position;
+        float radius = lootPoint.StealAlertRadius > 0f ? lootPoint.StealAlertRadius : alertPointScatterRadius;
+        ServerTriggerNoiseAt(origin, radius, lootPoint.StealAlertChance);
+    }
+
+    void HandlePlayerItemUsed(ItemData item)
+    {
+        if (!IsServer) return;
+
+        Vector3 origin = targetPlayer != null ? targetPlayer.transform.position : transform.position;
+        for (int i = 0; i < PlayerController.All.Count; i++)
+        {
+            PlayerController p = PlayerController.All[i];
+            if (p != null && p.IsTargetable && p.State == PlayerState.UseItem)
             {
-                float distance =
-                    Vector3.Distance(
-                        transform.position,
-                        targetPlayer.transform.position
-                    );
-
-                if (distance <= detectionRange)
-                {
-                    waitingAtPoint = false;
-                    waitCoroutine = null;
-
-                    StartChasing();
-
-                    yield break;
-                }
+                origin = p.transform.position;
+                break;
             }
-
-            timer += Time.deltaTime;
-
-            yield return null;
         }
 
-        waitingAtPoint = false;
-        waitCoroutine = null;
-
-        NextPoint();
+        ServerTriggerNoiseAt(origin, alertPointScatterRadius, itemUseAlertChance);
     }
 
-    // =========================================================
-    // SIGUIENTE PUNTO
-    // =========================================================
-
-    void NextPoint()
+    public void ServerTriggerNoiseAt(Vector3 worldOrigin, float scatterRadius, float probability)
     {
-        if (!IsServer)
+        if (!IsServer) return;
+        if (currentState == EnemyState.Stunned || currentState == EnemyState.Chasing) return;
+        if (probability <= 0f || Random.value > probability) return;
+
+        if (!TrySampleGroundPoint(worldOrigin, scatterRadius, out Vector3 navPoint))
             return;
 
-        currentPoint++;
-
-        if (currentPoint >= patrolPoints.Length)
-            currentPoint = 0;
-
-        GoToCurrentPoint();
+        investigateTarget = navPoint;
+        StartInvestigating(navPoint);
     }
 
-    // =========================================================
-    // INICIAR PERSECUCIÓN
-    // =========================================================
+    bool TrySampleGroundPoint(Vector3 origin, float scatterRadius, out Vector3 result)
+    {
+        result = Vector3.zero;
+        if (!agent.enabled || !agent.isOnNavMesh) return false;
+
+        Vector2 randomCircle = Random.insideUnitCircle * scatterRadius;
+        Vector3 candidate = new Vector3(origin.x + randomCircle.x, origin.y, origin.z + randomCircle.y);
+
+        if (Physics.Raycast(candidate + Vector3.up * 2f, Vector3.down, out RaycastHit groundHit, 6f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            candidate.y = groundHit.point.y;
+        }
+
+        if (NavMesh.SamplePosition(candidate, out NavMeshHit navHit, navMeshSampleRadius, NavMesh.AllAreas))
+        {
+            result = navHit.position;
+            return true;
+        }
+
+        return false;
+    }
+
+    float HorizontalDistanceTo(Vector3 worldPos)
+    {
+        Vector3 delta = worldPos - transform.position;
+        delta.y = 0f;
+        return delta.magnitude;
+    }
+
+    void Update()
+    {
+        if (!IsServer || !agent.enabled || !agent.isOnNavMesh)
+            return;
+
+        if (currentState == EnemyState.Stunned)
+            return;
+
+        UpdateClosestTargetablePlayer();
+
+        if (targetPlayer != null)
+        {
+            float distance = Vector3.Distance(transform.position, targetPlayer.transform.position);
+            if (distance <= detectionRange)
+            {
+                if (currentState != EnemyState.Chasing)
+                {
+                    StartChasing();
+                }
+
+                ChasePlayer(distance);
+                return;
+            }
+        }
+
+        if (currentState == EnemyState.Chasing)
+        {
+            StartReturnToPost();
+            return;
+        }
+
+        switch (currentState)
+        {
+            case EnemyState.IdleAtPost:
+                UpdateIdleAtPost();
+                break;
+
+            case EnemyState.MiniPatrol:
+                UpdateMiniPatrol();
+                break;
+
+            case EnemyState.Investigating:
+                UpdateInvestigating();
+                break;
+
+            case EnemyState.ReturningToPost:
+                UpdateReturningToPost();
+                break;
+        }
+    }
+
+    void EnterIdleAtPost()
+    {
+        StopStateRoutine();
+        activeMiniPatrolPoint = null;
+        currentState = EnemyState.IdleAtPost;
+        miniPatrolCheckTimer = miniPatrolCheckInterval;
+
+        StopAgent();
+
+        if (alignRotationAtPost)
+        {
+            transform.rotation = Quaternion.Slerp(transform.rotation, homeRotation, Time.deltaTime * 8f);
+        }
+    }
+
+    void UpdateIdleAtPost()
+    {
+        float distToHome = HorizontalDistanceTo(homePosition);
+        if (distToHome > postReachDistance)
+        {
+            MoveAgentTo(homePosition, miniPatrolSpeed, postReachDistance);
+            return;
+        }
+
+        StopAgent();
+
+        if (alignRotationAtPost)
+        {
+            transform.rotation = Quaternion.RotateTowards(transform.rotation, homeRotation, 360f * Time.deltaTime);
+        }
+
+        if (miniPatrolPoints == null || miniPatrolPoints.Length == 0)
+            return;
+
+        miniPatrolCheckTimer -= Time.deltaTime;
+        if (miniPatrolCheckTimer > 0f)
+            return;
+
+        miniPatrolCheckTimer = miniPatrolCheckInterval;
+
+        float roll = Random.value;
+        if (roll <= miniPatrolChance)
+        {
+            StartMiniPatrol();
+        }
+        else if (debugLogs)
+        {
+            Debug.Log($"[{name}] Chequeo mini-patrulla fallido ({roll:0.00} > {miniPatrolChance:0.00})", this);
+        }
+    }
+
+    void StartMiniPatrol()
+    {
+        Transform chosen = PickRandomMiniPatrolPoint();
+        if (chosen == null)
+        {
+            if (debugLogs)
+                Debug.LogWarning($"[{name}] Mini-patrulla cancelada: no hay puntos válidos asignados.", this);
+            return;
+        }
+
+        StopStateRoutine();
+        activeMiniPatrolPoint = chosen;
+        currentState = EnemyState.MiniPatrol;
+
+        Vector3 dest = chosen.position;
+        if (NavMesh.SamplePosition(dest, out NavMeshHit hit, navMeshSampleRadius, NavMesh.AllAreas))
+        {
+            dest = hit.position;
+        }
+
+        if (debugLogs)
+            Debug.Log($"[{name}] → MINI-PATRULLA hacia {chosen.name}", this);
+
+        MoveAgentTo(dest, miniPatrolSpeed, miniPatrolReachDistance);
+    }
+
+    void UpdateMiniPatrol()
+    {
+        if (activeMiniPatrolPoint == null)
+        {
+            StartReturnToPost();
+            return;
+        }
+
+        bool reached = (!agent.pathPending && agent.remainingDistance <= miniPatrolReachDistance) ||
+                       HorizontalDistanceTo(activeMiniPatrolPoint.position) <= miniPatrolReachDistance;
+
+        if (reached)
+        {
+            StopAgent();
+            stateRoutine = StartCoroutine(WaitThenReturnToPost(miniPatrolWaitAtPoint));
+        }
+    }
+
+    void StartInvestigating(Vector3 destination)
+    {
+        StopStateRoutine();
+        activeMiniPatrolPoint = null;
+        currentState = EnemyState.Investigating;
+
+        if (debugLogs)
+            Debug.Log($"[{name}] → INVESTIGANDO punto en {destination}", this);
+
+        MoveAgentTo(destination, investigateSpeed, investigateReachDistance);
+    }
+
+    void UpdateInvestigating()
+    {
+        bool reached = (!agent.pathPending && agent.remainingDistance <= investigateReachDistance) ||
+                       HorizontalDistanceTo(investigateTarget) <= investigateReachDistance;
+
+        if (reached)
+        {
+            StopAgent();
+            stateRoutine = StartCoroutine(WaitThenReturnToPost(investigateWaitTime));
+        }
+    }
+
+    void StartReturnToPost()
+    {
+        StopStateRoutine();
+        activeMiniPatrolPoint = null;
+        currentState = EnemyState.ReturningToPost;
+        StopAgent();
+        stateRoutine = StartCoroutine(ReturnToPostRoutine());
+    }
+
+    IEnumerator ReturnToPostRoutine()
+    {
+        if (returnToPostDelay > 0f)
+        {
+            yield return new WaitForSeconds(returnToPostDelay);
+        }
+
+        stateRoutine = null;
+
+        if (currentState != EnemyState.ReturningToPost)
+            yield break;
+
+        MoveAgentTo(homePosition, miniPatrolSpeed, postReachDistance);
+    }
+
+    void UpdateReturningToPost()
+    {
+        if (stateRoutine != null)
+            return;
+
+        bool reached = (!agent.pathPending && agent.remainingDistance <= postReachDistance) ||
+                       HorizontalDistanceTo(homePosition) <= postReachDistance;
+
+        if (reached)
+        {
+            EnterIdleAtPost();
+        }
+    }
+
+    IEnumerator WaitThenReturnToPost(float waitSeconds)
+    {
+        if (waitSeconds > 0f)
+        {
+            yield return new WaitForSeconds(waitSeconds);
+        }
+
+        stateRoutine = null;
+
+        if (currentState == EnemyState.Stunned || currentState == EnemyState.Chasing)
+            yield break;
+
+        currentState = EnemyState.ReturningToPost;
+        MoveAgentTo(homePosition, miniPatrolSpeed, postReachDistance);
+    }
 
     void StartChasing()
     {
-        if (!IsServer)
-            return;
-
-        if (stunned)
-            return;
-
-        if (targetPlayer == null)
-            return;
-
-        // Cancelar espera en punto clave.
-        if (waitCoroutine != null)
-        {
-            StopCoroutine(waitCoroutine);
-
-            waitCoroutine = null;
-        }
-
-        // Cancelar pausa de vuelta a patrulla.
-        if (returnPatrolCoroutine != null)
-        {
-            StopCoroutine(returnPatrolCoroutine);
-
-            returnPatrolCoroutine = null;
-        }
-
-        chasing = true;
-        waitingAtPoint = false;
-
+        StopStateRoutine();
+        activeMiniPatrolPoint = null;
+        currentState = EnemyState.Chasing;
         agent.isStopped = false;
         agent.speed = chaseSpeed;
-
-        Debug.Log(
-            $"[{name}] PLAYER DETECTADO → PERSIGUIENDO A {targetPlayer.name}"
-        );
     }
-
-    // =========================================================
-    // INICIAR VUELTA A PATRULLA
-    // =========================================================
-
-    void StartReturnToPatrol()
-    {
-        if (!IsServer)
-            return;
-
-        if (stunned)
-            return;
-
-        if (returnPatrolCoroutine != null)
-            return;
-
-        chasing = false;
-
-        returnPatrolCoroutine =
-            StartCoroutine(
-                ReturnToPatrolAfterDelay()
-            );
-    }
-
-    // =========================================================
-    // PAUSA ANTES DE VOLVER A PATRULLA
-    // =========================================================
-
-    IEnumerator ReturnToPatrolAfterDelay()
-    {
-        Debug.Log(
-            $"[{name}] PLAYER FUERA DE RANGO → ESPERANDO {returnToPatrolDelay} SEGUNDOS"
-        );
-
-        // -----------------------------------------------------
-        // PARAR ENEMIGO
-        // -----------------------------------------------------
-
-        StopEnemy();
-
-        float timer = 0f;
-
-        while (timer < returnToPatrolDelay)
-        {
-            if (stunned)
-                yield break;
-
-            // Buscar si algún jugador ha vuelto
-            // a entrar dentro del rango.
-            FindClosestPlayer();
-
-            if (targetPlayer != null)
-            {
-                float distance =
-                    Vector3.Distance(
-                        transform.position,
-                        targetPlayer.transform.position
-                    );
-
-                if (distance <= detectionRange)
-                {
-                    Debug.Log(
-                        $"[{name}] PLAYER VOLVIÓ DURANTE LA PAUSA → PERSIGUIENDO"
-                    );
-
-                    returnPatrolCoroutine = null;
-
-                    StartChasing();
-
-                    yield break;
-                }
-            }
-
-            timer += Time.deltaTime;
-
-            yield return null;
-        }
-
-        // -----------------------------------------------------
-        // FIN DE LA PAUSA
-        // -----------------------------------------------------
-
-        returnPatrolCoroutine = null;
-
-        chasing = false;
-
-        Debug.Log(
-            $"[{name}] PAUSA TERMINADA → VUELVE A PATRULLAR"
-        );
-
-        GoToCurrentPoint();
-    }
-
-    // =========================================================
-    // CANCELAR PAUSA
-    // =========================================================
-
-    void StopReturnToPatrol()
-    {
-        if (returnPatrolCoroutine == null)
-            return;
-
-        StopCoroutine(
-            returnPatrolCoroutine
-        );
-
-        returnPatrolCoroutine = null;
-
-        Debug.Log(
-            $"[{name}] PAUSA DE VUELTA A PATRULLA CANCELADA"
-        );
-    }
-
-    // =========================================================
-    // PERSECUCIÓN
-    // =========================================================
 
     void ChasePlayer(float distance)
     {
-        if (!IsServer)
-            return;
-
-        if (targetPlayer == null)
-            return;
-
-        if (!agent.enabled ||
-            !agent.isOnNavMesh)
-            return;
-
-        // =====================================================
-        // ATAQUE
-        // =====================================================
+        if (targetPlayer == null) return;
 
         if (distance <= attackRange)
         {
-            StopEnemy();
-
+            StopAgent();
             TryStun();
-
             return;
         }
-
-        // =====================================================
-        // PERSEGUIR
-        // =====================================================
 
         agent.isStopped = false;
         agent.speed = chaseSpeed;
-
-        agent.SetDestination(
-            targetPlayer.transform.position
-        );
+        agent.SetDestination(targetPlayer.transform.position);
     }
 
-    // =========================================================
-    // PARAR ENEMIGO
-    // =========================================================
-
-    void StopEnemy()
+    void UpdateClosestTargetablePlayer()
     {
-        if (!agent.enabled)
-            return;
+        PlayerController closest = null;
+        float bestDistSqr = detectionRange * detectionRange;
+        Vector3 myPos = transform.position;
 
-        agent.isStopped = true;
-        agent.velocity = Vector3.zero;
-    }
-
-    // =========================================================
-    // BUSCAR PLAYER MÁS CERCANO
-    // =========================================================
-
-    void FindClosestPlayer()
-    {
-        if (!IsServer)
-            return;
-
-        if (NetworkManager.Singleton == null)
-            return;
-
-        PlayerController closestPlayer = null;
-
-        float closestDistance = detectionRange;
-
-        // Todos los jugadores spawneados (en las partidas locales los jugadores 2-4 no son PlayerObject de nadie).
-        foreach (
-            PlayerController player
-            in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+        IReadOnlyList<PlayerController> players = PlayerController.All;
+        for (int i = 0; i < players.Count; i++)
         {
-            if (player == null || !player.IsSpawned)
+            PlayerController player = players[i];
+            if (player == null || !player.IsTargetable)
                 continue;
 
-            float distance =
-                Vector3.Distance(
-                    transform.position,
-                    player.transform.position
-                );
-
-            // Solo jugadores dentro del rango.
-            if (distance > detectionRange)
-                continue;
-
-            // Buscar el más cercano.
-            if (distance < closestDistance)
+            float distSqr = (player.transform.position - myPos).sqrMagnitude;
+            if (distSqr <= bestDistSqr)
             {
-                closestDistance = distance;
-                closestPlayer = player;
+                bestDistSqr = distSqr;
+                closest = player;
             }
         }
 
-        // =====================================================
-        // NO HAY NINGÚN PLAYER CERCA
-        // =====================================================
-
-        if (closestPlayer == null)
+        if (closest == null)
         {
             targetPlayer = null;
             targetInput = null;
             targetRigidbody = null;
             targetLoot = null;
-
             return;
         }
 
-        // =====================================================
-        // CAMBIÓ EL OBJETIVO
-        // =====================================================
-
-        if (targetPlayer != closestPlayer)
+        if (targetPlayer != closest)
         {
-            targetPlayer = closestPlayer;
-
-            targetInput =
-                closestPlayer.GetComponent<PlayerInputHandler>();
-
-            targetRigidbody =
-                closestPlayer.GetComponent<Rigidbody>();
-
-            targetLoot =
-                closestPlayer.GetComponent<PlayerLoot>();
-
-            Debug.Log(
-                $"[{name}] OBJETIVO → {closestPlayer.name}"
-            );
+            targetPlayer = closest;
+            targetInput = closest.GetComponent<PlayerInputHandler>();
+            targetRigidbody = closest.GetComponent<Rigidbody>();
+            targetLoot = closest.GetComponent<PlayerLoot>();
         }
     }
 
-    // =========================================================
-    // STUN
-    // =========================================================
+    Transform PickRandomMiniPatrolPoint()
+    {
+        if (miniPatrolPoints == null || miniPatrolPoints.Length == 0)
+            return null;
+
+        for (int attempt = 0; attempt < miniPatrolPoints.Length; attempt++)
+        {
+            Transform candidate = miniPatrolPoints[Random.Range(0, miniPatrolPoints.Length)];
+            if (candidate != null)
+                return candidate;
+        }
+
+        return null;
+    }
 
     void TryStun()
     {
-        if (!IsServer)
+        if (targetPlayer == null || currentState == EnemyState.Stunned)
             return;
 
-        if (targetPlayer == null)
-            return;
-
-        if (stunned)
-            return;
-
-        if (Time.time <
-            lastStunTime + stunCooldown)
+        if (Time.time < lastStunTime + stunCooldown)
             return;
 
         lastStunTime = Time.time;
@@ -774,17 +606,10 @@ public class Enemy_logic : NetworkBehaviour
             StopCoroutine(stunCoroutine);
         }
 
-        stunCoroutine =
-            StartCoroutine(
-                StunPlayer()
-            );
+        stunCoroutine = StartCoroutine(StunPlayerRoutine());
     }
 
-    // =========================================================
-    // STUN PLAYER
-    // =========================================================
-
-    IEnumerator StunPlayer()
+    IEnumerator StunPlayerRoutine()
     {
         if (!IsServer || targetPlayer == null)
             yield break;
@@ -794,149 +619,88 @@ public class Enemy_logic : NetworkBehaviour
         Rigidbody hitRigidbody = targetRigidbody;
         PlayerLoot hitLoot = targetLoot != null ? targetLoot : hitPlayer.GetComponent<PlayerLoot>();
 
-        stunned = true;
-        chasing = false;
+        StopStateRoutine();
+        currentState = EnemyState.Stunned;
+        StopAgent();
 
-        // Cancelar pausa de vuelta a patrulla.
-        if (returnPatrolCoroutine != null)
-        {
-            StopCoroutine(
-                returnPatrolCoroutine
-            );
-
-            returnPatrolCoroutine = null;
-        }
-
-        StopEnemy();
-
-        Debug.Log(
-            $"[{name}] STUN → {hitPlayer.name}"
-        );
-
-        // =====================================================
-        // SOLTAR LOOT AL GOLPEAR
-        // =====================================================
-
-        if (dropLootOnHit && hitLoot != null)
+        if (dropLootOnHit && hitLoot != null && hitPlayer != null)
         {
             Vector3 away = hitPlayer.transform.position - transform.position;
             away.y = 0f;
-
             if (away.sqrMagnitude < 0.0001f)
                 away = -hitPlayer.transform.forward;
 
             hitLoot.ServerDropLoot(away.normalized, enemyHitDropFraction);
         }
 
-        // =====================================================
-        // PARAR PLAYER
-        // =====================================================
-
-        if (hitRigidbody != null)
+        if (hitRigidbody != null && !hitRigidbody.isKinematic)
         {
-            Vector3 velocity =
-                hitRigidbody.linearVelocity;
-
-            hitRigidbody.linearVelocity =
-                new Vector3(
-                    0f,
-                    velocity.y,
-                    0f
-                );
-
-            hitRigidbody.angularVelocity =
-                Vector3.zero;
+            Vector3 vel = hitRigidbody.linearVelocity;
+            hitRigidbody.linearVelocity = new Vector3(0f, vel.y, 0f);
+            hitRigidbody.angularVelocity = Vector3.zero;
         }
-
-        // =====================================================
-        // DESACTIVAR INPUT
-        // =====================================================
 
         if (hitInput != null)
         {
             hitInput.SetInputEnabled(false);
         }
 
-        // =====================================================
-        // ESPERAR STUN
-        // =====================================================
+        yield return new WaitForSeconds(stunDuration);
 
-        yield return new WaitForSeconds(
-            stunDuration
-        );
-
-        // =====================================================
-        // DEVOLVER INPUT
-        // =====================================================
-
-        if (hitInput != null)
+        if (hitInput != null && hitPlayer != null)
         {
-            hitInput.SetInputEnabled(
-                hitPlayer != null &&
-                hitPlayer.IsOwner
-            );
+            hitInput.SetInputEnabled(hitPlayer.IsOwner);
         }
 
-        stunned = false;
         stunCoroutine = null;
+        currentState = EnemyState.ReturningToPost;
+        MoveAgentTo(homePosition, miniPatrolSpeed, postReachDistance);
+    }
 
-        // =====================================================
-        // COMPROBAR RANGO
-        // =====================================================
+    void MoveAgentTo(Vector3 destination, float speed, float stoppingDist)
+    {
+        if (!agent.enabled || !agent.isOnNavMesh) return;
+        agent.isStopped = false;
+        agent.speed = speed;
+        agent.stoppingDistance = stoppingDist;
+        agent.SetDestination(destination);
+    }
 
-        FindClosestPlayer();
+    void StopAgent()
+    {
+        if (!agent.enabled || !agent.isOnNavMesh) return;
+        agent.isStopped = true;
+        agent.velocity = Vector3.zero;
+    }
 
-        if (targetPlayer != null)
+    void StopStateRoutine()
+    {
+        if (stateRoutine != null)
         {
-            float distance =
-                Vector3.Distance(
-                    transform.position,
-                    targetPlayer.transform.position
-                );
-
-            if (distance <= detectionRange)
-            {
-                StartChasing();
-
-                Debug.Log(
-                    $"[{name}] STUN TERMINADO → SIGUE PERSIGUIENDO"
-                );
-            }
-            else
-            {
-                StartReturnToPatrol();
-
-                Debug.Log(
-                    $"[{name}] STUN TERMINADO → PAUSA → PATRULLA"
-                );
-            }
-        }
-        else
-        {
-            StartReturnToPatrol();
+            StopCoroutine(stateRoutine);
+            stateRoutine = null;
         }
     }
 
-    // =========================================================
-    // GIZMOS
-    // =========================================================
-
     void OnDrawGizmosSelected()
     {
-        // Rango de detección.
         Gizmos.color = Color.yellow;
+        Gizmos.DrawWireSphere(transform.position, detectionRange);
 
-        Gizmos.DrawWireSphere(
-            transform.position,
-            detectionRange
-        );
-
-        // Rango de ataque.
         Gizmos.color = Color.red;
+        Gizmos.DrawWireSphere(transform.position, attackRange);
 
-        Gizmos.DrawWireSphere(
-            transform.position,
-            attackRange
-        );
+        Vector3 post = homePoint != null ? homePoint.position : homePosition;
+        if (post != Vector3.zero)
+        {
+            Gizmos.color = Color.green;
+            Gizmos.DrawWireSphere(post, 0.35f);
+        }
+
+        if (currentState == EnemyState.Investigating)
+        {
+            Gizmos.color = Color.cyan;
+            Gizmos.DrawSphere(investigateTarget, 0.3f);
+        }
     }
 }
