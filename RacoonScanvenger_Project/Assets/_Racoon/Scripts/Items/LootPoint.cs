@@ -25,6 +25,14 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
     [Tooltip("PF_HUD_AvisoSaquear: aviso de «mantén para saquear» (uno solo por partida, lo crea la primera estantería).")]
     [SerializeField] Racoon.UI.LootPromptUI lootPromptPrefab;
 
+    [Header("Aviso a enemigos al saquear")]
+    [Tooltip("Si está activo, robar/recoger loot aquí puede generar un punto de investigación para los enemigos.")]
+    public bool alertEnemiesOnSteal = true;
+    [Tooltip("Probabilidad (0 a 1) de generar aviso en cada pieza robada de este punto.")]
+    [Range(0f, 1f)] public float stealAlertChance = 0.35f;
+    [Tooltip("Radio de dispersión (en metros) alrededor de este punto para generar el punto en el suelo.")]
+    [Min(0.5f)] public float stealAlertRadius = 3f;
+
     [Header("Uso exclusivo (neveras)")]
     [Tooltip("Solo un jugador a la vez: mientras alguien la saquea (y hasta Exclusive Release después de su última " +
              "interacción), los demás no pueden. Quien la saquea se queda quieto mientras mantiene (PlayerController) y " +
@@ -91,6 +99,9 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
     /// <summary>Solo servidor. Salta al activar o apagar el x2 y en cada recolección doble (para los visuales del evento).</summary>
     public event System.Action<LootPoint> DoublePointsChanged;
 
+    /// <summary>Solo servidor. Salta cada vez que un jugador recoge loot de este punto.</summary>
+    public static event System.Action<LootPoint, PlayerController> LootGrabbed;
+
     public LootRarityPreset Preset => preset;
     public bool IsDoublePoints => isDoublePoints;
     public int MaxDoublePointsCollections => preset != null ? preset.maxDoublePointsCollections : maxDoublePointsCollections;
@@ -107,6 +118,10 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
     /// (sin estado recibido aún cuenta como que hay loot).
     /// </summary>
     public bool LooksLootable => initialized ? IsAvailable : visibleItems != 0;
+
+    public bool AlertEnemiesOnSteal => alertEnemiesOnSteal;
+    public float StealAlertChance => stealAlertChance;
+    public float StealAlertRadius => stealAlertRadius;
 
     // Siguiente momento en que puede saquear cada jugador (por NetworkObjectId). Solo servidor.
     readonly Dictionary<ulong, float> nextInteractTimeByPlayer = new();
@@ -205,9 +220,8 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
         isDoublePoints = enabled;
         if (enabled)
         {
-            currentDoublePointsCollections = 0; // Reiniciar contador al activarse el evento
+            currentDoublePointsCollections = 0;
 
-            // La oferta llena la estantería: que haya objetos para todas las recolecciones dobles.
             EnsureInitialized();
             if (respawnRoutine != null)
             {
@@ -232,11 +246,9 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
             player == null)
             return false;
 
-        // Exclusiva y la está usando otro.
         if (exclusiveUse && userPlayer != null && userPlayer != player && Time.time - lastUseTime <= exclusiveRelease)
             return false;
 
-        // Comprobar si este jugador está en tiempo de espera (cooldown)
         if (nextInteractTimeByPlayer.TryGetValue(player.NetworkObjectId, out float nextTime) &&
             Time.time < nextTime)
             return false;
@@ -253,15 +265,12 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
 
         PlayerLoot playerLoot = player.GetComponent<PlayerLoot>();
 
-        // Calcular puntos según si el evento x2 está activo
         bool doubled = isDoublePoints;
         int finalPoints = doubled ? PointsPerItem * 2 : PointsPerItem;
 
         if (!playerLoot.ServerAddLoot(finalPoints, WeightPerItem, dropVariant))
             return;
 
-        // Exclusiva: pasa a ser suya mientras siga interactuando. Solo si ha cogido algo: con la bolsa llena antes se
-        // quedaba la nevera «reservada» sin poder usarla nadie.
         if (exclusiveUse)
         {
             lastUseTime = Time.time;
@@ -272,21 +281,18 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
             }
         }
 
-        // Sonido de saquear, en todos los clientes.
         playerLoot.ServerNotifyLootGrabbed(doubled, transform.position, finalPoints);
+        LootGrabbed?.Invoke(this, player);
 
-        // Aplicar el tiempo de espera (cooldown) correspondiente a este jugador
         float activeCooldown = doubled ? DoublePointsCooldown : NormalCooldown;
-        activeCooldown *= player.ActionTimeScale;   // bebida energética: saquea más rápido
+        activeCooldown *= player.ActionTimeScale;
         nextInteractTimeByPlayer[player.NetworkObjectId] = Time.time + activeCooldown;
 
         itemsRemaining--;
 
-        // Si el x2 está activo, sumamos una recolección al contador del evento
         if (doubled)
         {
             currentDoublePointsCollections++;
-            // Se acaba al llegar al límite o si la estantería se queda vacía.
             if (currentDoublePointsCollections >= MaxDoublePointsCollections || itemsRemaining <= 0)
                 SetDoublePoints(false);
             else
@@ -322,20 +328,14 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
 
     // ---------------- Uso exclusivo ----------------
 
-    PlayerController userPlayer;   // servidor
-    float lastUseTime;             // servidor
-    int userClient = -1;           // todos: clientId de quien la está usando (-1 = nadie)
+    PlayerController userPlayer;
+    float lastUseTime;
+    int userClient = -1;
 
-    /// <summary>Exclusiva (nevera): solo un jugador a la vez.</summary>
     public bool ExclusiveUse => exclusiveUse;
-
-    /// <summary>ClientId de quien la está usando ahora (-1 = nadie). En todos los clientes.</summary>
     public int CurrentUserClientId => userClient;
-
-    /// <summary>Clientes: estado replicado por LootPointSync.</summary>
     public void ApplyUser(int clientId) => userClient = clientId;
 
-    /// <summary>Hay una LootPoint exclusiva (nevera) que está usando este cliente.</summary>
     public static bool IsInUseBy(ulong clientId)
     {
         foreach (LootPoint point in All)
@@ -345,7 +345,6 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
 
     void Update()
     {
-        // Servidor: suelta la exclusiva cuando deja de interactuar.
         if (!exclusiveUse || userPlayer == null) return;
         if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer) return;
         if (Time.time - lastUseTime <= exclusiveRelease && userPlayer.IsSpawned) return;
@@ -354,7 +353,6 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
         PublishState();
     }
 
-    // Productos en el orden en que se van quitando (barajado fijo: igual en todas las instancias).
     readonly List<Transform> items = new();
     readonly List<Vector3> itemScales = new();
     readonly List<Coroutine> itemPops = new();
@@ -373,7 +371,6 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
         if (found.Count == 0 && itemNamePrefixes != null && itemNamePrefixes.Length > 0)
             FindByPrefix(VisualRoot, found);
 
-        // Barajado con semilla fija por nombre y número de productos: mismo orden en todas las instancias.
         var rng = new System.Random(StableHash(name) ^ found.Count);
         for (int i = found.Count - 1; i > 0; i--)
         {
@@ -397,7 +394,7 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
             if (MatchesPrefix(child.name))
             {
                 found.Add(child);
-                continue; // sus hijos van con él
+                continue;
             }
             FindByPrefix(child, found);
         }
@@ -422,7 +419,6 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
         }
     }
 
-    /// <summary>Muestra tantos productos como correspondan a lo que queda (en servidor y clientes).</summary>
     public void ApplyVisualState(int remaining, int total)
     {
         if (items.Count == 0) return;
@@ -435,7 +431,6 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
         bool animate = visibleItems >= 0 && isActiveAndEnabled;
         visibleItems = visible;
 
-        // Los primeros «visible» de la lista se ven; el resto se ocultan.
         for (int i = 0; i < items.Count; i++)
         {
             Transform item = items[i];
@@ -464,7 +459,6 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
         Vector3 full = itemScales[index];
         if (show) item.gameObject.SetActive(true);
 
-        // Al reaparecer, cada producto llega con un pequeño retraso para que no salgan todos de golpe.
         if (show) yield return new WaitForSeconds(index * 0.03f);
 
         float t = 0f;
@@ -472,7 +466,6 @@ public class LootPoint : MonoBehaviour, IRepeatableInteractable
         {
             t += Time.deltaTime / itemPopDuration;
             float k = Mathf.Clamp01(t);
-            // Aparecer con un pequeño rebote; desaparecer encogiendo.
             float s = show ? 1f + Mathf.Sin(k * Mathf.PI) * 0.25f * (1f - k) : 1f - k * k;
             item.localScale = full * (show ? Mathf.SmoothStep(0f, 1f, k) * s : s);
             yield return null;
