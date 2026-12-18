@@ -57,7 +57,7 @@ namespace Racoon.UI
         [Tooltip("Altura de la cabeza sobre los pies (m).")]
         [SerializeField] float headHeight = 0.55f;
         [Tooltip("Desplazamiento en pantalla desde la cabeza (px a 2560×1440): a su izquierda (la bolsa va a la derecha).")]
-        [SerializeField] Vector2 offset = new(-95f, 10f);
+        [SerializeField] Vector2 offset = new(-135f, -98f);
         [SerializeField] float screenMargin = 90f;
         [SerializeField] float needleSmoothing = 12f;
 
@@ -93,7 +93,8 @@ namespace Racoon.UI
             FoamExtinguisherEffect extinguisher = inventory != null && inventory.EquippedItem != null
                 ? inventory.EquippedItem.Effect as FoamExtinguisherEffect
                 : null;
-            bool visible = extinguisher != null && controller.IsLocalHuman && !controller.IsHiddenInVent;
+            bool visible = extinguisher != null && controller.IsLocalHuman && !controller.IsHiddenInVent &&
+                           !controller.IsItemRecoveryRequired;
             if (animator != null) animator.SetBool(VisibleId, visible);
             if (extinguisher == null) return;
 

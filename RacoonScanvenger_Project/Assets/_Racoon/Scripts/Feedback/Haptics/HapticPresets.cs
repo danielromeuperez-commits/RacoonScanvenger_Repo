@@ -611,6 +611,19 @@ namespace Racoon.Feedback.Vibration
             .With(T(R, Buzz(5, 230), 0.08f), T(L, Kick(3), 0.04f, 0.16f), T(L, Kick(3), 0.04f, 0.30f), T(L, Kick(3), 0.04f, 0.44f),
                   T(B, TriggerEffect.Vibration(0, 5, 200), 0.3f, 0.56f));
 
+        /// <summary>Paso dentro de la espuma del extintor: blando, se hunde y suelta (sin golpe seco).</summary>
+        public static readonly HapticCue FoamStep = new HapticCue("FoamStep",
+            E(0.34f, 0.10f, 0.03f, 0.04f, 0.09f, 1.3f, jitter: 0.3f, lowHz: 60f, highHz: 200f),
+            E(0.04f, 0.20f, 0.01f, 0.03f, 0.05f, 1.5f, delay: 0.09f, jitter: 0.6f, highHz: 420f))
+            .With(T(R, Kick(2), 0.05f, fallback: 0f)).Gain(0.7f);
+
+        /// <summary>Extintor vacío: tres toses cada vez más flojas.</summary>
+        public static readonly HapticCue FoamEmpty = new HapticCue("FoamEmpty",
+            E(0.45f, 0.55f, 0.002f, 0.04f, 0.05f, 1.8f, jitter: 0.5f, lowHz: 80f, highHz: 420f),
+            E(0.30f, 0.38f, 0.002f, 0.035f, 0.05f, 1.8f, delay: 0.14f, jitter: 0.5f, lowHz: 75f, highHz: 380f),
+            E(0.16f, 0.22f, 0.002f, 0.03f, 0.05f, 1.8f, delay: 0.31f, jitter: 0.5f, lowHz: 70f, highHz: 340f))
+            .With(T(R, Kick(5), 0.05f), T(R, Kick(3), 0.05f, 0.14f), T(R, Kick(2), 0.05f, 0.31f));
+
         // ================= Círculos de acción =================
 
         /// <summary>El círculo de saquear o de vender se completa: "tap" seco y nítido.</summary>

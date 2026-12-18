@@ -231,7 +231,7 @@ namespace Racoon.UI.HUD
         void OnEnable()
         {
             standings = FindFirstObjectByType<MatchStandings>();
-            colors = FindFirstObjectByType<HUDPlayerColors>();
+            colors = FindFirstObjectByType<HUDPlayerColors>(FindObjectsInactive.Include);
             sharedPortraits = FindFirstObjectByType<HUDLivePortraits>();
             Subscribe(true);
             Rebind();
@@ -448,6 +448,8 @@ namespace Racoon.UI.HUD
             {
                 nextSearch = Now + 1f;
                 standings = FindFirstObjectByType<MatchStandings>();
+                // Sin el HUD de P5 en la escena (lo creaba él), la tabla la pone el marcador
+                if (!standings) standings = gameObject.AddComponent<MatchStandings>();
                 if (standings)
                 {
                     Subscribe(true);
@@ -456,7 +458,7 @@ namespace Racoon.UI.HUD
             }
             if (Now >= nextSearch - 0.5f)
             {
-                if (!colors) colors = FindFirstObjectByType<HUDPlayerColors>();
+                if (!colors) colors = FindFirstObjectByType<HUDPlayerColors>(FindObjectsInactive.Include);
                 if (!sharedPortraits) sharedPortraits = FindFirstObjectByType<HUDLivePortraits>();
             }
 
@@ -493,8 +495,15 @@ namespace Racoon.UI.HUD
             }
             bool players = standings && standings.Players.Count > 0;
             if (Racoon.Network.GameSession.IsTraining) return players;
-            if (matchTimer && matchTimer.IsSpawned) return matchTimer.IsRunning || matchTimer.IsFinished;
-            return previewPlayers > 0 && !players && !(Unity.Netcode.NetworkManager.Singleton && Unity.Netcode.NetworkManager.Singleton.IsListening);
+            if (matchTimer && matchTimer.IsSpawned && (matchTimer.IsRunning || matchTimer.IsFinished)) return true;
+            // Respaldo (p. ej. multijugador local): ya se juega si algún jugador de este equipo tiene el control
+            if (players)
+                foreach (PlayerController player in PlayerController.LocalPlayers)
+                    if (player && player.IsLocalHuman && player.InputHandler != null && player.InputHandler.IsInputEnabled)
+                        return true;
+            // Vista previa solo en escenas sin MatchTimer (nunca en los menús de antes de la partida)
+            return !matchTimer && previewPlayers > 0 && !players &&
+                   !(Unity.Netcode.NetworkManager.Singleton && Unity.Netcode.NetworkManager.Singleton.IsListening);
         }
 
         void LateUpdate()

@@ -91,6 +91,8 @@ namespace Racoon.Player
         float heldCreatedTime;
         // Retroceso al usar un objeto que se queda en la mano (el extintor a cada disparo).
         float heldKickTime = -99f;
+        // Mientras sale el chorro del extintor (0-1).
+        float sprayHold;
 
         // UI propia de cada objeto (ItemEffect.OwnerHudPrefab): se crea la primera vez que se equipa y se queda.
         readonly Dictionary<GameObject, GameObject> itemHuds = new();
@@ -326,6 +328,15 @@ namespace Racoon.Player
             float kick = Time.time - heldKickTime;
             float recoil = kick < 0.35f ? Mathf.Exp(-12f * kick) * Mathf.Cos(kick * 26f) : 0f;
 
+            // Rociando: el extintor no para de temblar y tira hacia atrás.
+            sprayHold = Mathf.MoveTowards(sprayHold, controller != null && controller.IsSpraying ? 1f : 0f, Time.deltaTime / 0.08f);
+            if (sprayHold > 0f)
+            {
+                swayRotation *= Quaternion.Euler(
+                    (Mathf.Sin(t * 91f) * 2.2f - 6f) * sprayHold, Mathf.Sin(t * 73f + 1f) * 2.5f * sprayHold, Mathf.Sin(t * 83f + 2f) * 3f * sprayHold);
+                offset += new Vector3(Mathf.Sin(t * 87f) * 0.008f, Mathf.Sin(t * 101f + 0.5f) * 0.008f, -0.035f + Mathf.Sin(t * 67f) * 0.008f) * sprayHold;
+            }
+
             held.localRotation = rotation * swayRotation * Quaternion.Euler(-14f * recoil, 0f, 0f);
             held.localPosition = offset + Vector3.up * (Mathf.Sin(t * 3.2f) * swayBob * sway) + Vector3.back * (0.06f * recoil);
         }
@@ -473,6 +484,8 @@ namespace Racoon.Player
             Color color = behind ? arcBehindColor : locked ? arcLockedColor : arcColor;
             if (spray && (sprayBlocked || !sprayOk)) color = sprayBlockedColor;
             Color outline = new(0.12f, 0.1f, 0.18f);
+            // Rociando no hacen falta bolitas: ya se ve el chorro.
+            if (spray) arcPoints.Clear();
             PlaceDots(color, outline);
 
             if (spray)

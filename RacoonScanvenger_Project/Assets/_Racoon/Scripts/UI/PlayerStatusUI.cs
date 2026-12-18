@@ -112,6 +112,7 @@ namespace Racoon.UI
 
         float bagShown, bagAlpha, bagShake = -10f, nextColorTry, youShownSince = -1f;
         bool layered, colored;
+        Color appliedColor;
 
         void Awake()
         {
@@ -193,10 +194,11 @@ namespace Racoon.UI
             }
             // Las fichas «del color del jugador» del rótulo: el de su P1 / P2 en el HUD de la partida (hasta que el HUD
             // le dé puesto, se reintenta).
-            if (!colored && time >= nextColorTry)
+            // Se repregunta siempre: el HUD puede cambiar el color después (colores de personaje, orden en local)
+            if (time >= nextColorTry)
             {
                 nextColorTry = time + 0.5f;
-                if (PlayerHudColor.TryGet(controller, out Color color)) ApplyLabelColor(color);
+                if (PlayerHudColor.TryGet(controller, out Color color) && (!colored || color != appliedColor)) ApplyLabelColor(color);
             }
 
             UpdateBag(time, dt);
@@ -210,6 +212,7 @@ namespace Racoon.UI
         void ApplyLabelColor(Color color)
         {
             colored = true;
+            appliedColor = color;
             foreach (Image image in youTinted)
                 if (image != null) image.color = color;
             if (youLabel != null)

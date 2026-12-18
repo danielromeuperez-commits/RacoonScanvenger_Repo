@@ -37,8 +37,6 @@ namespace Racoon.Items
         [SerializeField] Racoon.Feedback.SfxCue placeSfx = new();
         [Tooltip("SFX en cada tic mientras se arma (corto, seco).")]
         [SerializeField] Racoon.Feedback.SfxCue tickSfx = new();
-        [Tooltip("SFX al armarse: «clic» de la palanca de la alarma.")]
-        [SerializeField] Racoon.Feedback.SfxCue armedSfx = new();
 
         readonly NetworkVariable<double> armTime = new();
         readonly NetworkVariable<double> endTime = new();
@@ -135,7 +133,7 @@ namespace Racoon.Items
             UpdateFx(now, time, armed);
             UpdateModel(now, time, armed);
 
-            if (armed && !wasArmed && time - spawnedAt > 0.1f) armedSfx.Play(transform.position);
+            // Plantada no suena: el timbre solo arranca al pisarla (PlayerAlarmStuck) y dura hasta que se apaga.
             wasArmed = armed;
         }
 

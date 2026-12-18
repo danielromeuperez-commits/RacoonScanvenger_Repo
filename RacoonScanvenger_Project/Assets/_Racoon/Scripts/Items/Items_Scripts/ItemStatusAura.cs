@@ -32,9 +32,11 @@ namespace Racoon.Items
         [Tooltip("Capa roja que se pinta encima del jugador: material translúcido sin luz (M_VFX_ChiliTint). Se añade como " +
                  "material extra a sus mallas mientras dura (los assets no se tocan).")]
         [SerializeField] Material tintMaterial;
-        [Tooltip("Color de la capa; el alfa late entre estos dos valores.")]
+        [Tooltip("Color de la capa; el alfa oscila entre estos dos valores (casi nada → muy rojo, para que se note).")]
         [SerializeField] Color chiliTint = new(1f, 0.12f, 0.05f);
-        [SerializeField] Vector2 tintAlpha = new(0.35f, 0.6f);
+        [SerializeField] Vector2 tintAlpha = new(0.05f, 0.75f);
+        [Tooltip("Oscilaciones por segundo.")]
+        [SerializeField, Min(0.1f)] float tintPulseRate = 1.1f;
         [Tooltip("Material del humo de las orejas: partículas translúcidas (M_VFX_ChiliSteam, URP Particles/Unlit con mezcla alfa).")]
         [SerializeField] Material steamMaterial;
         [SerializeField] Color steamColor = new(1f, 0.97f, 0.95f, 0.6f);
@@ -73,7 +75,10 @@ namespace Racoon.Items
 
         // Chile
         // (Con FlatKit, teñir el color del material apenas se notaba con la luz: por eso es una capa encima.)
-        readonly List<(Renderer renderer, Material[] originals, Material[] withLayer)> tinted = new();
+        // Copia de cada malla del personaje, toda con la capa roja, encima de la original. (Antes se añadía la capa como
+        // material extra, pero eso solo pinta la ÚLTIMA parte de la malla: en el panda era el saco y el cuerpo no
+        // cambiaba.)
+        readonly List<(Renderer source, Renderer overlay)> tinted = new();
         Material tintLayer;
         bool tintOn;
         readonly ParticleSystem[] steam = new ParticleSystem[2];
@@ -110,6 +115,9 @@ namespace Racoon.Items
         public override void OnDestroy()
         {
             RestoreTint();
+            foreach (var (_, overlay) in tinted)
+                if (overlay != null) Destroy(overlay.gameObject);
+            tinted.Clear();
             if (tintLayer != null) Destroy(tintLayer);
             foreach (ParticleSystem system in steam)
             {
@@ -184,13 +192,10 @@ namespace Racoon.Items
             foreach (Renderer rend in root.GetComponentsInChildren<Renderer>())
             {
                 if (rend is not (MeshRenderer or SkinnedMeshRenderer) || rend.GetComponentInParent<VfxBehaviour>() != null) continue;
-                Material[] materials = rend.sharedMaterials;
                 if (tintLayer != null)
                 {
-                    var withLayer = new Material[materials.Length + 1];
-                    materials.CopyTo(withLayer, 0);
-                    withLayer[^1] = tintLayer;
-                    tinted.Add((rend, materials, withLayer));
+                    Renderer overlay = CreateTintOverlay(rend);
+                    if (overlay != null) tinted.Add((rend, overlay));
                 }
                 if (hasBounds) bounds.Encapsulate(rend.bounds);
                 else { bounds = rend.bounds; hasBounds = true; }
@@ -293,10 +298,10 @@ namespace Racoon.Items
             Transform root = holder.transform;
             transform.position = root.position;
 
-            // Tinte rojo que late (y parpadea al final).
+            // Tinte rojo que oscila suave, de casi nada a muy rojo.
             if (on)
             {
-                float beat = 0.5f + 0.5f * Mathf.Sin(Time.time * 7f);
+                float beat = 0.5f - 0.5f * Mathf.Cos(Time.time * tintPulseRate * Mathf.PI * 2f);
                 Color tint = chiliTint;
                 tint.a = Mathf.Lerp(tintAlpha.x, tintAlpha.y, beat);
                 ApplyTint(tint);
@@ -316,13 +321,56 @@ namespace Racoon.Items
             }
         }
 
+        // La copia comparte malla y huesos con la original (se anima con ella) y lleva la capa roja en todas sus partes.
+        Renderer CreateTintOverlay(Renderer source)
+        {
+            var go = new GameObject(source.name + " (chile)") { layer = source.gameObject.layer };
+            go.transform.SetParent(source.transform, false);
+            Renderer overlay;
+            int parts;
+            if (source is SkinnedMeshRenderer skinned)
+            {
+                if (skinned.sharedMesh == null) { Destroy(go); return null; }
+                var copy = go.AddComponent<SkinnedMeshRenderer>();
+                copy.sharedMesh = skinned.sharedMesh;
+                copy.bones = skinned.bones;
+                copy.rootBone = skinned.rootBone;
+                copy.localBounds = skinned.localBounds;
+                copy.updateWhenOffscreen = skinned.updateWhenOffscreen;
+                parts = skinned.sharedMesh.subMeshCount;
+                overlay = copy;
+            }
+            else
+            {
+                MeshFilter filter = source.GetComponent<MeshFilter>();
+                if (filter == null || filter.sharedMesh == null) { Destroy(go); return null; }
+                go.AddComponent<MeshFilter>().sharedMesh = filter.sharedMesh;
+                parts = filter.sharedMesh.subMeshCount;
+                overlay = go.AddComponent<MeshRenderer>();
+            }
+            var materials = new Material[Mathf.Max(1, parts)];
+            for (int i = 0; i < materials.Length; i++) materials[i] = tintLayer;
+            overlay.sharedMaterials = materials;
+            overlay.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            overlay.receiveShadows = false;
+            overlay.renderingLayerMask = source.renderingLayerMask;
+            overlay.enabled = false;
+            return overlay;
+        }
+
         void ApplyTint(Color tint)
         {
             if (tintLayer == null) return;
             tintLayer.SetColor(BaseColorId, tint);
-            if (!tintOn)
-                foreach (var (renderer, _, withLayer) in tinted)
-                    if (renderer != null) renderer.sharedMaterials = withLayer;
+            foreach (var (source, overlay) in tinted)
+            {
+                if (source == null || overlay == null) continue;
+                overlay.enabled = source.enabled && source.gameObject.activeInHierarchy;
+                // El saco cambia de tamaño con blend shapes: la copia los sigue.
+                if (source is SkinnedMeshRenderer skinned && overlay is SkinnedMeshRenderer copy)
+                    for (int i = 0; i < skinned.sharedMesh.blendShapeCount; i++)
+                        copy.SetBlendShapeWeight(i, skinned.GetBlendShapeWeight(i));
+            }
             tintOn = true;
         }
 
@@ -330,8 +378,8 @@ namespace Racoon.Items
         {
             if (!tintOn) return;
             tintOn = false;
-            foreach (var (renderer, originals, _) in tinted)
-                if (renderer != null) renderer.sharedMaterials = originals;
+            foreach (var (_, overlay) in tinted)
+                if (overlay != null) overlay.enabled = false;
         }
 
         // ---------------- Hongo ----------------

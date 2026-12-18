@@ -186,6 +186,7 @@ namespace Racoon.UI
                 // Las fichas «del color del jugador» usan el de su P1 / P2 en el HUD de la partida.
                 labelText.player = 0;
                 if (PlayerHudColor.TryGet(controller, out Color color)) labelText.colorJugador = color;
+                labelText.Rebuild();
             }
 
             // Delante del HUD (el tiempo, los retratos...), lo hayan montado con el orden que sea.

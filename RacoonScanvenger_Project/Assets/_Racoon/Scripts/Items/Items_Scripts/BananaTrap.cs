@@ -186,11 +186,12 @@ namespace Racoon.Items
                 return;
 
             // Contra un jugador nunca se queda encima (su cabeza contaba como «suelo» y se quedaba ahí sin tumbarle):
-            // si ya está armada, le tumba en el acto; si no, rebota y sigue cayendo hasta el suelo.
+            // le tumba en el acto. Un impacto directo a otro jugador cuenta aunque aún no esté armada (desde cerca llega
+            // antes del armDelay); solo a quien la lanza le rebota mientras no está armada.
             PlayerController hitPlayer = collision.collider.GetComponentInParent<PlayerController>();
             if (hitPlayer != null)
             {
-                if (armed && !consumed)
+                if (!consumed && (armed || hitPlayer != thrower))
                 {
                     ServerSlip(hitPlayer);
                     return;

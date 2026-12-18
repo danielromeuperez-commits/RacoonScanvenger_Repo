@@ -153,7 +153,7 @@ namespace Racoon.Gameplay
             if (table == null) return default;
             MatchStandings.Standing standing = table.Players.Count > 0 ? FindStanding(table, player) : null;
             if (standing == null) return default;
-            if (colors == null) colors = FindFirstObjectByType<HUDPlayerColors>();
+            if (colors == null) colors = FindFirstObjectByType<HUDPlayerColors>(FindObjectsInactive.Include);
             return colors != null ? colors.Get(standing.Index + 1) : default;
         }
 

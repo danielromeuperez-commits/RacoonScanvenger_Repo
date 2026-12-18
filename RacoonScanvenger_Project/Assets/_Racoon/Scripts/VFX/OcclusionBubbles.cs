@@ -251,6 +251,17 @@ namespace Racoon.VFX
             return ahead > need - 0.05f;
         }
 
+        static bool IsItemObject(Renderer renderer) =>
+            renderer.GetComponentInParent<Racoon.Items.BananaTrap>(true) != null ||
+            renderer.GetComponentInParent<Racoon.Items.TomatoProjectile>(true) != null ||
+            renderer.GetComponentInParent<Racoon.Items.PopcornBomb>(true) != null ||
+            renderer.GetComponentInParent<Racoon.Items.MushroomCloud>(true) != null ||
+            renderer.GetComponentInParent<Racoon.Items.AlarmMine>(true) != null ||
+            renderer.GetComponentInParent<Racoon.Items.AntifasCloak>(true) != null ||
+            renderer.GetComponentInParent<Racoon.Items.ItemStatusAura>(true) != null ||
+            renderer.GetComponentInParent<Racoon.Items.FoamWall>(true) != null ||
+            renderer.GetComponentInParent<Racoon.Items.DiscardedItem>(true) != null;
+
         // Clasifica cada renderer (mueble grande / objeto pequeño / nada), lo marca y pasa sus materiales a la copia
         // con pompa si hace falta.
         void PrepareRenderers()
@@ -265,6 +276,9 @@ namespace Racoon.VFX
                 bool included = (mask & (1 << renderer.gameObject.layer)) != 0;
                 // Lo que lleva encima un jugador (objeto a la espalda, extintor, despertador...) nunca se recorta.
                 if (included && renderer.GetComponentInParent<PlayerController>(true) != null) included = false;
+                // Lo que sale de las Item Boxes (plátanos, proyectiles, minas, objetos gastados...) tampoco: se tiene
+                // que ver siempre. La mancha del tomate en el suelo sí se recorta, como el resto del escenario.
+                if (included && IsItemObject(renderer)) included = false;
 
                 uint layers = renderer.renderingLayerMask;
                 if (!included)

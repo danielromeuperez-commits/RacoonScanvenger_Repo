@@ -6,37 +6,33 @@ using UnityEngine;
 namespace Racoon.Items
 {
     /// <summary>
-    /// Extintor de espuma (Item Box). Se rocía mientras se mantiene el botón: cada vez que el punto de apuntado avanza
-    /// deja una bola de espuma (FoamWall) con collider donde cae, y gasta un poco del depósito
-    /// (PlayerController.FoamRemaining, que enseña el manómetro). Moviendo el punto (o andando) se dibujan muros libres,
-    /// con la forma que se quiera, hasta vaciar el depósito; entonces el objeto se gasta.
+    /// Extintor de espuma (Item Box). Chorro continuo mientras se mantiene el botón: gasta el depósito por tiempo
+    /// (PlayerController.FoamRemaining, que enseña el manómetro) y va soltando raciones de espuma donde cae. Donde ya hay
+    /// un montón (FoamWall), lo hace crecer; si está lleno, se derrama al lado. Moviendo el punto rápido queda una
+    /// barrera larga y fina; despacio o quieto, un montón gordo que frena más. Al vaciarse, el objeto se gasta.
     ///
-    /// La espuma no atraviesa nada: si algo se interpone entre la boquilla y el punto, la bola cae delante.
-    /// Sin asistencia contra rivales: va donde se apunta, no encima de nadie.
+    /// La espuma no atraviesa nada: si algo se interpone entre la boquilla y el punto, cae delante.
+    /// Sin asistencia contra rivales: va donde se apunta, no encima de nadie. El chorro lo pinta PlayerFoamFX.
     /// </summary>
     [Serializable]
     public class FoamExtinguisherEffect : ItemEffect
     {
-        [Tooltip("PF_FoamWall (NetworkObject + FoamWall + BoxCollider): una bola de espuma.")]
+        [Tooltip("PF_FoamWall (NetworkObject + FoamWall): una bola de espuma.")]
         [SerializeField] NetworkObject wallPrefab;
 
         [Tooltip("Manómetro del nivel de espuma (PF_HUD_NivelEspuma): sale junto al jugador mientras lleva el extintor.")]
         [SerializeField] GameObject foamGaugePrefab;
 
         [Header("Depósito")]
-        [Tooltip("Parte del depósito que gasta cada bola (1/16 = 16 bolas, unos 8 m de muro).")]
-        [SerializeField, Range(0.02f, 0.5f)] float blobCost = 1f / 16f;
+        [Tooltip("Segundos de chorro con el depósito lleno.")]
+        [SerializeField, Min(0.5f)] float tankSeconds = 4f;
+        [Tooltip("Segundos entre raciones de espuma mientras sale el chorro.")]
+        [SerializeField, Min(0.05f)] float servingInterval = 0.1f;
 
-        [Header("Bolas de espuma")]
-        [Tooltip("Radio de cada bola (m).")]
-        [SerializeField, Min(0.2f)] float blobRadius = 0.42f;
-        [Tooltip("Alto de la espuma (m). El mapache mide ~0,8.")]
-        [SerializeField, Min(0.3f)] float wallHeight = 1f;
-        [Tooltip("Separación entre bolas al rociar (m): menos que el diámetro, para que se toquen.")]
-        [SerializeField, Min(0.1f)] float blobSpacing = 0.5f;
-        [Tooltip("Segundos entre bolas como mínimo (si el punto va muy rápido).")]
-        [SerializeField, Min(0.02f)] float blobInterval = 0.07f;
-        [Tooltip("Segundos que aguanta cada bola antes de deshacerse.")]
+        [Header("Espuma")]
+        [Tooltip("Una ración que cae a menos de esto de un montón lo hace crecer en vez de crear otro (m).")]
+        [SerializeField, Min(0.1f)] float mergeDistance = 0.38f;
+        [Tooltip("Segundos que aguanta la espuma antes de deshacerse.")]
         [SerializeField, Min(1f)] float wallDuration = 20f;
 
         [Header("Apuntar")]
@@ -45,7 +41,9 @@ namespace Racoon.Items
         [Tooltip("Alcance máximo del chorro (m).")]
         [SerializeField, Min(1f)] float maxAimRange = 3.5f;
         [Tooltip("Lo más cerca que cae (m): si no, la espuma saldría encima de uno mismo.")]
-        [SerializeField, Min(0.5f)] float minAimRange = 0.8f;
+        [SerializeField, Min(0.5f)] float minAimRange = 1.1f;
+        [Tooltip("Velocidad a la que el chorro persigue al punto (m/s): pesa, no salta de un lado a otro.")]
+        [SerializeField, Min(1f)] float jetSpeed = 7f;
         [Tooltip("Capas contra las que se busca el suelo bajo la espuma.")]
         [SerializeField] LayerMask groundMask = 1 << 0 | 1 << 3;
         [Tooltip("Capas que cortan el chorro (paredes, muebles...). Los jugadores no lo cortan.")]
@@ -63,12 +61,17 @@ namespace Racoon.Items
         public override float ThrowGravityScale => 0f;
         public override bool AimAssist => false;
         public override bool ContinuousUse => true;
-        public override float SpraySpacing => blobSpacing;
-        public override float SprayInterval => blobInterval;
+        public override float SprayInterval => servingInterval;
+        public override float SpraySpeed => jetSpeed;
         public override GameObject OwnerHudPrefab => foamGaugePrefab;
 
-        /// <summary>Gasto de cada bola (para el manómetro).</summary>
-        public float BlobCost => blobCost;
+        // Murito de los bots (tres montones pequeños de golpe): parte del depósito que gasta.
+        const float BurstCost = 0.25f;
+
+        FoamWall Foam => wallPrefab != null ? wallPrefab.GetComponent<FoamWall>() : null;
+
+        /// <summary>Material de la espuma (para el chorro).</summary>
+        public Material FoamMaterial => Foam != null ? Foam.FoamMaterial : null;
 
         /// <summary>Distancia a la que empieza el punto al rociar.</summary>
         public float StartDistance => Mathf.Clamp(tapDistance, minAimRange, maxAimRange);
@@ -76,9 +79,9 @@ namespace Racoon.Items
         /// <summary>Punto de la boquilla en el mundo.</summary>
         public Vector3 Nozzle(PlayerController user) => user.transform.TransformPoint(nozzleOffset);
 
-        // Los bots usan el botón de un toque (UseItemRpc): sueltan un murito de tres bolas atravesado delante.
+        // UseItemRpc (un toque, sin chorro): suelta un murito de tres montones atravesado delante.
         public override bool ConsumesOnUse(PlayerController user) =>
-            user == null || user.FoamRemaining <= blobCost * 3f + 0.001f;
+            user == null || user.FoamRemaining <= BurstCost + 0.001f;
 
         public override void ServerUse(PlayerController user, ItemData item) => ServerUseAt(user, item, DefaultTarget(user));
 
@@ -87,42 +90,72 @@ namespace Racoon.Items
 
         public override void ServerUseAt(PlayerController user, ItemData item, Vector3 target)
         {
-            if (user == null) return;
+            if (user == null || !NetworkManager.Singleton.IsServer) return;
             Vector3 right = Vector3.Cross(Vector3.up, Forward(user));
             for (int i = -1; i <= 1; i++)
-                if (ServerSprayAt(user, item, target + right * (i * blobSpacing))) return;
+                if (TryGetSprayPreview(user, target + right * (i * 0.7f), out Vector3 point, out _, out _))
+                    ServerDeposit(user, point, 2f);
+            ServerSpend(user, item, BurstCost);
         }
 
         public override bool ServerSprayAt(PlayerController user, ItemData item, Vector3 target)
         {
             if (user == null || !NetworkManager.Singleton.IsServer) return false;
-            float remaining = user.FoamRemaining;
-            if (remaining <= 0.001f) return true;
+            if (user.FoamRemaining <= 0.001f) return true;
+            if (TryGetSprayPreview(user, target, out Vector3 point, out _, out _)) ServerDeposit(user, point, 1f);
+            return ServerSpend(user, item, servingInterval / Mathf.Max(servingInterval, tankSeconds));
+        }
 
-            if (wallPrefab != null && TryGetSprayPreview(user, target, out Vector3 point, out float radius, out _))
-            {
-                Vector3 nozzle = Nozzle(user);
-                Vector3 flat = Vector3.ProjectOnPlane(point - nozzle, Vector3.up);
-                Quaternion rotation = flat.sqrMagnitude > 0.001f ? Quaternion.LookRotation(flat, Vector3.up) : user.transform.rotation;
-                NetworkObject blob = UnityEngine.Object.Instantiate(wallPrefab, point, rotation);
-                if (blob.TryGetComponent(out FoamWall foam))
-                    foam.ServerSetup(user, nozzle, new Vector3(radius, wallHeight, radius), wallDuration);
-                blob.Spawn();
-            }
-
-            // Sin el objeto (ya gastado por UseItemRpc) o vacío: el siguiente extintor viene lleno.
-            float spent = 1f - remaining + blobCost;
+        // true = el depósito se ha vaciado. Sin el objeto (ya gastado por UseItemRpc) o vacío, el siguiente viene lleno.
+        static bool ServerSpend(PlayerController user, ItemData item, float cost)
+        {
+            float spent = 1f - user.FoamRemaining + cost;
             bool stillHeld = user.TryGetComponent(out PlayerInventory inventory) && inventory.Contains(item);
             bool empty = spent >= 0.999f;
             user.ServerSetFoamSpent(!stillHeld || empty ? 0f : spent);
             return empty;
         }
 
+        // Una ración cae en el punto: engorda el montón que haya, se derrama al lado si está lleno, o empieza otro.
+        void ServerDeposit(PlayerController user, Vector3 point, float servings)
+        {
+            if (wallPrefab == null) return;
+            FoamWall pile = FoamWall.Nearest(point, mergeDistance);
+            if (pile != null && pile.IsFull)
+            {
+                pile.ServerGrow(0f);
+                FoamWall full = pile;
+                float start = UnityEngine.Random.Range(0f, 360f);
+                bool spilled = false;
+                for (int i = 0; i < 5 && !spilled; i++)
+                {
+                    Vector3 side = full.transform.position + Quaternion.Euler(0f, start + i * 72f, 0f) * Vector3.forward * 0.6f;
+                    // Que no se derrame detrás de una pared ni encima de quien rocía.
+                    if (!TryGetSprayPreview(user, side, out Vector3 spill, out _, out _)) continue;
+                    pile = FoamWall.Nearest(spill, mergeDistance);
+                    if (pile != null && pile.IsFull) continue;
+                    point = spill;
+                    spilled = true;
+                }
+                if (!spilled) return;
+            }
+
+            if (pile != null)
+            {
+                pile.ServerGrow(servings);
+                return;
+            }
+
+            NetworkObject blob = UnityEngine.Object.Instantiate(wallPrefab, point, Quaternion.identity);
+            if (blob.TryGetComponent(out FoamWall foam)) foam.ServerSetup(servings, wallDuration);
+            blob.Spawn();
+        }
+
         // Punto al alcance en la dirección apuntada; si algo corta el chorro, la bola cae delante del obstáculo.
         public override bool TryGetSprayPreview(PlayerController user, Vector3 target, out Vector3 point, out float radius,
             out bool blocked)
         {
-            radius = blobRadius;
+            radius = Foam != null ? Foam.SmallRadius : 0.5f;
             blocked = false;
             Vector3 origin = user.transform.position;
             Vector3 offset = Vector3.ProjectOnPlane(target - origin, Vector3.up);
@@ -145,8 +178,7 @@ namespace Racoon.Items
                 for (int i = 0; i < count; i++)
                 {
                     Collider c = hits[i].collider;
-                    if (hits[i].distance <= 0f || c.GetComponentInParent<FoamWall>() != null ||
-                        c.GetComponentInParent<PlayerController>() != null) continue;
+                    if (hits[i].distance <= 0f || c.GetComponentInParent<PlayerController>() != null) continue;
                     if (hits[i].distance < nearest) nearest = hits[i].distance;
                 }
                 if (nearest < float.MaxValue)
@@ -176,7 +208,7 @@ namespace Racoon.Items
         {
             spawnPosition = Nozzle(user);
             TryGetSprayPreview(user, target, out Vector3 point, out _, out _);
-            velocity = (point + Vector3.up * (wallHeight * 0.4f) - spawnPosition).normalized * 12f;
+            velocity = (point + Vector3.up * 0.15f - spawnPosition).normalized * 12f;
             return true;
         }
 
@@ -199,7 +231,6 @@ namespace Racoon.Items
             float bestDistance = float.MaxValue;
             for (int i = 0; i < count; i++)
             {
-                if (hits[i].collider.GetComponentInParent<FoamWall>() != null) continue;
                 if (hits[i].distance < bestDistance)
                 {
                     bestDistance = hits[i].distance;

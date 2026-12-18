@@ -95,6 +95,16 @@ namespace Racoon.Player
         [Tooltip("Fuerza base del empujón. Cada tipo de golpe recibido la multiplica (ver Recibir golpe).")]
         [SerializeField] float punchKnockback = 8f;
         [SerializeField] float knockbackDamping = 6f;
+
+        [Header("Espuma del extintor")]
+        [Tooltip("Segundos que sigue pringado (frenado, cada vez menos) al salir de la espuma.")]
+        [SerializeField, Min(0f)] float foamStickTime = 0.6f;
+        [Tooltip("Velocidad al andar mientras rocía: hacia el chorro (x) y alejándose de él (y).")]
+        [SerializeField] Vector2 sprayMoveMultiplier = new(0.55f, 0.9f);
+        [Tooltip("Empujón hacia atrás al abrir el chorro (m/s).")]
+        [SerializeField, Min(0f)] float sprayKick = 1.6f;
+        [Tooltip("Empuje continuo hacia atrás mientras sale el chorro (m/s², se queda en ~1/6 de esto en m/s).")]
+        [SerializeField, Min(0f)] float sprayPush = 3f;
         [Tooltip("Espera tras terminar un puñetazo antes de poder dar otro (anti-spam). " +
                  "Junto con el stun ligero deja un pequeño hueco para que la víctima escape con un dash.")]
         [SerializeField] float punchCooldown = 0.2f;
@@ -642,6 +652,15 @@ namespace Racoon.Player
             if (IsServer) foamSpent.Value = Mathf.Clamp01(spent);
         }
 
+        // Chorro del extintor: dónde cae (xyz) y si está saliendo (w). Lo escribe el dueño; lo pinta PlayerFoamFX.
+        readonly NetworkVariable<Vector4> netSpray = new(
+            Vector4.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+
+        /// <summary>Está saliendo chorro del extintor. Todas las máquinas.</summary>
+        public bool IsSpraying => netSpray.Value.w > 0.5f;
+        /// <summary>Dónde cae el chorro (en el suelo). Todas las máquinas.</summary>
+        public Vector3 SprayPoint => netSpray.Value;
+
         // Sin extintor en el inventario (gastado, robado...), el próximo que coja viene lleno.
         void ServerOnInventoryChanged()
         {
@@ -735,10 +754,17 @@ namespace Racoon.Player
         float itemHoldTimer;
         // Mantiene Apuntar: el stick mueve el punto de caída, relativo al jugador (dueño).
         bool aimingTarget;
-        // Uso continuo (extintor): último punto rociado y espera hasta el siguiente.
-        bool hasLastSpray;
-        Vector3 lastSprayPoint;
+        // Uso continuo (extintor): a dónde va el chorro (persigue al punto apuntado), espera hasta la siguiente ración y
+        // último frame en el que ha salido (si se deja de rociar por lo que sea, LateUpdate lo apaga).
+        Vector3 sprayOffset;
         float sprayTimer;
+        int sprayFrame = -1;
+        float lastSprayTime = -10f;
+        // Espuma pisada: lo que frena y cuánto le queda de estar pringado al salir (dueño).
+        float foamSlow = 1f, foamStickTimer;
+        // Dirección del stick derecho al pulsar el botón de objeto (cero = no se estaba apuntando): el objeto sale hacia
+        // ahí en vez de hacia donde mira el cuerpo, sin dar la vuelta (dueño).
+        Vector3 preAimDirection;
         Vector3 aimTargetOffset;
         float aimTargetRange;
         // Asistencia del mando: rival enganchado, dónde estaba el frame anterior y punto final tras el imán.
@@ -810,6 +836,8 @@ namespace Racoon.Player
         {
             // Despertador-mina pegado: modelo, temblor, sonido y vibración (no es de red: lo manda AlarmRemaining).
             if (!TryGetComponent(out PlayerAlarmStuck _)) gameObject.AddComponent<PlayerAlarmStuck>();
+            // Chorro del extintor y pisadas en la espuma (tampoco es de red).
+            if (!TryGetComponent(out PlayerFoamFX _)) gameObject.AddComponent<PlayerFoamFX>();
             body = GetComponent<Rigidbody>();
             capsule = GetComponent<CapsuleCollider>();
             input = GetComponent<PlayerInputHandler>();
@@ -978,8 +1006,11 @@ namespace Racoon.Player
             bool itemAction = IsInAction && State == PlayerState.UseItem;
             // Con el despertador pegado no se puede correr (y anda más lento, abajo): pesa y no deja de sonar.
             bool alarmed = IsAlarmStuck;
+            bool inFoam = UpdateFoamSlow(dt);
             bool isRunning = hasMoveInput && input.RunHeld && (!IsInAction || upperBodyAction || itemAction) &&
-                             !exhausted && stamina > 0f && !alarmed;
+                             !exhausted && stamina > 0f && !alarmed &&
+                             // Ni dentro de la espuma ni sujetando el chorro se puede correr.
+                             !inFoam && !IsSpraying;
 
             UpdateStamina(isRunning, dt);
 
@@ -1011,6 +1042,12 @@ namespace Racoon.Player
                     move.magnitude *
                     WeightLerp(fullBagSpeedMultiplier);
                 if (alarmed) targetSpeed *= alarmSpeedMultiplier.Value;
+                // Espuma del extintor: se puede cruzar, pero cuesta (y al salir sigue pringado un momento).
+                targetSpeed *= FoamMultiplier;
+                // Rociando: el chorro empuja; avanzar contra él cuesta más que retroceder.
+                if (IsSpraying)
+                    targetSpeed *= Mathf.Lerp(sprayMoveMultiplier.y, sprayMoveMultiplier.x,
+                        Vector3.Dot(moveDirection, sprayOffset.normalized) * 0.5f + 0.5f);
                 if (upperBodyAction) targetSpeed *= punchMoveMultiplier;
                 else if (IsInAction && !itemAction) targetSpeed *= actionMoveMultiplier;
                 desiredVelocity = moveDirection * targetSpeed;
@@ -1018,6 +1055,25 @@ namespace Racoon.Player
 
             if (!IsInAction && !itemRecoveryRequired)
                 SetLocomotionState(!hasMoveInput ? PlayerState.Idle : isRunning ? PlayerState.Run : PlayerState.Walk);
+        }
+
+        // Lo que frena la espuma ahora mismo: entero dentro y soltándose poco a poco al salir.
+        float FoamMultiplier => foamStickTimer > 0f && foamStickTime > 0f
+            ? Mathf.Lerp(1f, foamSlow, Mathf.Clamp01(foamStickTimer / foamStickTime * 1.6f))
+            : 1f;
+
+        // true = tiene los pies en la espuma.
+        bool UpdateFoamSlow(float dt)
+        {
+            float here = FoamWall.SpeedMultiplierAt(transform.position);
+            if (here < 1f)
+            {
+                foamSlow = here;
+                foamStickTimer = Mathf.Max(foamStickTime, 0.01f);
+                return true;
+            }
+            if (foamStickTimer > 0f) foamStickTimer -= dt;
+            return false;
         }
 
         void TickStatusTimers(float dt)
@@ -1276,6 +1332,9 @@ namespace Racoon.Player
             }
             observedPosition = position;
             hasObservedPosition = true;
+
+            // Ha dejado de rociar este frame (soltar, golpe, cambio de objeto, conducto...).
+            if (IsSpawned && IsOwner && IsSpraying && sprayFrame != Time.frameCount) netSpray.Value = Vector4.zero;
         }
 
         void UpdateItemAim(float dt)
@@ -1300,16 +1359,22 @@ namespace Racoon.Player
                 return;
             }
 
+            // Lo último que marque el stick antes de pasar a apuntar a mano también cuenta.
+            if (!aimingTarget)
+            {
+                Vector3 stickNow = StickAimDirection();
+                if (stickNow != Vector3.zero) preAimDirection = stickNow;
+            }
+
             if (input.UseItemHeld)
             {
                 if (!aimingTarget && aimTargetRange > 0f && itemHoldTimer >= manualAimDelay)
                 {
                     aimingTarget = true;
-                    aimTargetOffset = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized *
-                                      Mathf.Min(aimTargetStartDistance, aimTargetRange);
+                    aimTargetOffset = AimStartDirection() * Mathf.Min(aimTargetStartDistance, aimTargetRange);
                     ClearAimMagnet();
                     // Mando: si hay un rival delante al alcance, el punto empieza encima de él.
-                    if (!input.UsingMouse && equipped.Effect.AimAssist && TryFindAimStartTarget(equipped, out PlayerController startVictim))
+                    if (!input.UsingMouse && preAimDirection == Vector3.zero && equipped.Effect.AimAssist && TryFindAimStartTarget(equipped, out PlayerController startVictim))
                     {
                         aimTargetOffset = ClampAimOffset(PredictAimPoint(equipped, startVictim) - transform.position);
                         aimMagnetTarget = startVictim;
@@ -1326,11 +1391,18 @@ namespace Racoon.Player
             bool hasTarget = aimingTarget;
             Vector3 target = AimTarget;
             if (!hasTarget && aimTargetRange > 0f && equipped != null && equipped.Effect != null && equipped.Effect.AimAssist &&
-                TryFindAutoAimTarget(equipped, aimTargetRange, out Vector3 autoTarget))
+                TryFindAutoAimTarget(equipped, aimTargetRange, out Vector3 autoTarget, preAimDirection))
             {
                 hasTarget = true;
                 target = autoTarget;
             }
+            // Toque con el stick derecho apuntando y sin rival hacia ahí: sale en esa dirección, no hacia delante.
+            else if (!hasTarget && preAimDirection != Vector3.zero && aimTargetRange > 0f)
+            {
+                hasTarget = true;
+                target = transform.position + preAimDirection * Mathf.Min(aimTargetStartDistance, aimTargetRange);
+            }
+            preAimDirection = Vector3.zero;
 
             aimingItem = false;
             aimingTarget = false;
@@ -1340,8 +1412,8 @@ namespace Racoon.Player
             UseItemRpc(false, hasTarget, target);
         }
 
-        // Uso continuo (extintor): mientras se mantiene, se apunta a mano desde el primer momento y se va soltando un
-        // trozo cada vez que el punto avanza (o al empezar). Al soltar, se acaba: no hay uso «al soltar».
+        // Uso continuo (extintor): mientras se mantiene, se apunta a mano desde el primer momento y sale el chorro, que
+        // persigue al punto y gasta por tiempo, se mueva o no. Al soltar, se acaba: no hay uso «al soltar».
         void UpdateContinuousUse(float dt, ItemData equipped)
         {
             ItemEffect effect = equipped.Effect;
@@ -1349,32 +1421,37 @@ namespace Racoon.Player
             {
                 aimingItem = false;
                 aimingTarget = false;
-                hasLastSpray = false;
                 ClearAimMagnet();
                 return;
             }
 
-            if (!aimingTarget)
+            bool started = !aimingTarget;
+            if (started)
             {
                 aimingTarget = true;
-                hasLastSpray = false;
                 sprayTimer = 0f;
                 ClearAimMagnet();
                 float start = effect is FoamExtinguisherEffect foam ? foam.StartDistance : aimTargetStartDistance;
-                aimTargetOffset = Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized * Mathf.Min(start, aimTargetRange);
+                aimTargetOffset = AimStartDirection() * Mathf.Min(start, aimTargetRange);
                 aimLastPlayerPosition = transform.position;
             }
             UpdateManualAimPoint(dt, equipped);
+            sprayOffset = started ? AimOffset : Vector3.MoveTowards(sprayOffset, AimOffset, effect.SpraySpeed * dt);
+
+            if (IsInAction || FoamRemaining <= 0.001f) return;
+            Vector3 target = transform.position + sprayOffset;
+            if (!effect.TryGetSprayPreview(this, target, out Vector3 point, out _, out _)) return;
+
+            // Empujón al abrir el chorro (no a cada toque seguido).
+            if (Time.time - lastSprayTime > 0.4f) knockbackVelocity -= sprayOffset.normalized * sprayKick;
+            lastSprayTime = Time.time;
+            sprayFrame = Time.frameCount;
+            netSpray.Value = new Vector4(point.x, point.y, point.z, 1f);
 
             sprayTimer -= dt;
-            if (sprayTimer > 0f || IsInAction || FoamRemaining <= 0.001f) return;
-            if (!effect.TryGetSprayPreview(this, AimTarget, out Vector3 point, out _, out _)) return;
-            if (hasLastSpray && (point - lastSprayPoint).sqrMagnitude < effect.SpraySpacing * effect.SpraySpacing) return;
-
-            hasLastSpray = true;
-            lastSprayPoint = point;
-            sprayTimer = effect.SprayInterval;
-            SprayItemRpc(AimTarget);
+            if (sprayTimer > 0f) return;
+            sprayTimer = Mathf.Max(sprayTimer + effect.SprayInterval, 0f);
+            SprayItemRpc(target);
         }
 
         // Ratón: el punto bajo el cursor (en el plano de los pies). Mando: el stick derecho marca dirección y distancia.
@@ -1534,8 +1611,25 @@ namespace Racoon.Player
         }
 
         // Rival más cercano dentro del alcance (en horizontal), adelantándose a donde estará cuando caiga el objeto.
-        bool TryFindAutoAimTarget(ItemData item, float range, out Vector3 target)
+        // Mando: dirección del stick derecho en el suelo (relativa a la cámara); cero si no se toca o con ratón.
+        Vector3 StickAimDirection()
         {
+            if (input.UsingMouse) return Vector3.zero;
+            Vector2 stick = input.AimStick;
+            return stick.sqrMagnitude > moveDeadzone * moveDeadzone ? GetCameraRelativeDirection(stick) : Vector3.zero;
+        }
+
+        // Hacia dónde empieza el punto al apuntar: lo que marcaba el stick al pulsar o, si no, hacia delante.
+        Vector3 AimStartDirection() =>
+            preAimDirection != Vector3.zero ? preAimDirection : Vector3.ProjectOnPlane(transform.forward, Vector3.up).normalized;
+
+        // Ángulo máximo (a cada lado) entre la dirección del stick y un rival para que el toque se le pegue (~40°).
+        const float StickAutoAimCos = 0.77f;
+
+        /// <param name="direction">Si no es cero, solo cuentan los rivales hacia ese lado (el stick derecho al pulsar).</param>
+        bool TryFindAutoAimTarget(ItemData item, float range, out Vector3 target, Vector3 direction = default)
+        {
+            bool cone = direction != Vector3.zero;
             target = default;
             float best = range * range;
             PlayerController victim = null;
@@ -1547,6 +1641,7 @@ namespace Racoon.Player
                 Vector3 offset = Vector3.ProjectOnPlane(other.transform.position - transform.position, Vector3.up);
                 float sqr = offset.sqrMagnitude;
                 if (sqr > best) continue;
+                if (cone && Vector3.Dot(offset.normalized, direction) < StickAutoAimCos) continue;
                 best = sqr;
                 victim = other;
             }
@@ -1563,6 +1658,7 @@ namespace Racoon.Player
                 Vector3 offset = Vector3.ProjectOnPlane(point - transform.position, Vector3.up);
                 float sqr = offset.sqrMagnitude;
                 if (sqr > best || (found && sqr >= best)) continue;
+                if (cone && Vector3.Dot(offset.normalized, direction) < StickAutoAimCos) continue;
                 best = sqr;
                 target = point;
                 found = true;
@@ -1640,12 +1736,18 @@ namespace Racoon.Player
                 // Con la bolsa cargada el dash es más lento (y por tanto más corto).
                 moveVelocity =
                     dashDirection *
-                    (dashSpeed * dashSpeedCurve.Evaluate(t) * WeightLerp(fullBagDashMultiplier));
+                    (dashSpeed * dashSpeedCurve.Evaluate(t) * WeightLerp(fullBagDashMultiplier) *
+                     // La espuma también frena el dash, pero la mitad: es la forma de cruzarla.
+                     Mathf.Lerp(1f, FoamMultiplier, 0.5f));
             }
             else
             {
                 moveVelocity = SteerVelocity(moveVelocity, desiredVelocity, dt);
             }
+
+            // Extintor: el chorro le empuja hacia atrás mientras sale (se queda en un empuje suave y constante).
+            if (IsSpraying && sprayOffset.sqrMagnitude > 0.0001f)
+                knockbackVelocity -= sprayOffset.normalized * (sprayPush * dt);
 
             // Resbalando en un plátano frena menos: patina más lejos que con un golpe.
             float damping = slipTimer > 0f ? slipDamping : knockbackDamping;
@@ -1939,6 +2041,7 @@ namespace Racoon.Player
             }
 
             // Se usa al soltar (UpdateItemAim): toque = autoapuntado, mantener = apuntar a mano.
+            preAimDirection = StickAimDirection();
             aimingItem = true;
             aimingTarget = false;
             itemHoldTimer = 0f;

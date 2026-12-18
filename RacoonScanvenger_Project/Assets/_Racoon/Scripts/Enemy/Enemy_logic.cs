@@ -666,6 +666,17 @@ public class Enemy_logic : NetworkBehaviour
         agent.SetDestination(destination);
     }
 
+    /// <summary>Punto del suelo en el que pisa (el pivote del guardia está a media altura).</summary>
+    public Vector3 Feet => agent != null ? transform.position - Vector3.up * (agent.baseOffset * transform.lossyScale.y) : transform.position;
+
+    // La espuma del extintor frena al guardia igual que a los jugadores (al salir, el agente vuelve a acelerar solo).
+    void LateUpdate()
+    {
+        if (!IsServer || !agent.enabled || !agent.isOnNavMesh) return;
+        float foam = FoamWall.SpeedMultiplierAt(Feet);
+        if (foam < 1f) agent.velocity = Vector3.ClampMagnitude(agent.velocity, agent.speed * foam);
+    }
+
     void StopAgent()
     {
         if (!agent.enabled || !agent.isOnNavMesh) return;

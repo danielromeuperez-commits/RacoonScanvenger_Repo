@@ -431,13 +431,16 @@ namespace Racoon.Items
 
         /// <summary>
         /// Objetos desactivados según el modo. Multijugador local (una pantalla compartida): sin tomate, porque su
-        /// mancha tapa la pantalla de TODOS, no solo la de quien la recibe.
+        /// mancha tapa la pantalla de TODOS, no solo la de quien la recibe. Un jugador: sin tomate ni hongo (son para
+        /// fastidiar a rivales y no los hay). El entrenamiento los conserva todos.
         /// </summary>
         public static bool IsEnabledInThisMode(ItemData item)
         {
             if (item == null) return false;
             if (Racoon.Network.GameSession.Mode == Racoon.Network.GameSession.GameMode.LocalShared &&
                 item.Effect is TomatoEffect)
+                return false;
+            if (Racoon.Network.GameSession.IsSingleplayer && item.Effect is TomatoEffect or MushroomEffect)
                 return false;
             return true;
         }

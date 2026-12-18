@@ -26,17 +26,18 @@ namespace Racoon.Feedback
         public bool IsEmpty => clips == null || clips.Length == 0;
 
         /// <summary>Suena en <paramref name="position"/> (solo importa si spatialBlend &gt; 0). Sin clips no hace nada.</summary>
-        public void Play(Vector3 position, float pitchMultiplier = 1f) => Play(position, pitchMultiplier, spatialBlend);
+        public AudioSource Play(Vector3 position, float pitchMultiplier = 1f) => Play(position, pitchMultiplier, spatialBlend);
 
         /// <summary>Para UI: suena en 2D, sin posición, aunque el campo tenga spatialBlend.</summary>
-        public void Play2D(float pitchMultiplier = 1f) => Play(Vector3.zero, pitchMultiplier, 0f);
+        public AudioSource Play2D(float pitchMultiplier = 1f) => Play(Vector3.zero, pitchMultiplier, 0f);
 
-        void Play(Vector3 position, float pitchMultiplier, float blend)
+        /// <summary>Devuelve la fuente creada (null si no suena), por si quien lo lanza quiere cortarlo antes.</summary>
+        AudioSource Play(Vector3 position, float pitchMultiplier, float blend)
         {
-            if (IsEmpty) return;
+            if (IsEmpty) return null;
 
             AudioClip clip = clips[Random.Range(0, clips.Length)];
-            if (clip == null) return;
+            if (clip == null) return null;
 
             float pitch = pitchMultiplier * (1f + Random.Range(-pitchVariation, pitchVariation));
 
@@ -50,6 +51,7 @@ namespace Racoon.Feedback
             source.spatialBlend = blend;
             source.Play();
             UnityEngine.Object.Destroy(go, clip.length / Mathf.Max(0.05f, Mathf.Abs(pitch)) + 0.1f);
+            return source;
         }
     }
 }

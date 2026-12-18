@@ -103,7 +103,8 @@ namespace Racoon.UI
                 return;
             }
 
-            if (!colored && time >= nextColorTry)
+            // Se repregunta siempre: el HUD puede cambiar el color después (colores de personaje, orden en local)
+            if (time >= nextColorTry)
             {
                 nextColorTry = time + 0.5f;
                 if (PlayerHudColor.TryGet(player, out Color c)) { playerColor = c; colored = true; }

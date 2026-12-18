@@ -42,15 +42,14 @@ MonoBehaviour:
       data:
         wallPrefab: {fileID: 3995626803306620545, guid: d78c72ad3e6aa5f41babd658bcd816e2, type: 3}
         foamGaugePrefab: {fileID: 8451706973658079828, guid: 8fe1cee574718604e88051e5fa10d239, type: 3}
-        blobCost: 0.0625
-        blobRadius: 0.42
-        wallHeight: 1
-        blobSpacing: 0.5
-        blobInterval: 0.07
+        tankSeconds: 4
+        servingInterval: 0.1
+        mergeDistance: 0.38
         wallDuration: 20
         tapDistance: 1.4
         maxAimRange: 3.5
-        minAimRange: 0.8
+        minAimRange: 1.1
+        jetSpeed: 7
         groundMask:
           serializedVersion: 2
           m_Bits: 9

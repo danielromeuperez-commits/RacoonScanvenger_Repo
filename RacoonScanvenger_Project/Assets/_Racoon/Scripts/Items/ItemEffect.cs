@@ -66,13 +66,13 @@ namespace Racoon.Items
 
         /// <summary>
         /// Uso continuo (el extintor): mientras se mantiene el botón se apunta a mano y se va usando sin soltar
-        /// (PlayerController manda <see cref="ServerSprayAt"/> cada vez que el punto avanza); al soltar no pasa nada más.
+        /// (PlayerController manda <see cref="ServerSprayAt"/> a ritmo fijo); al soltar no pasa nada más.
         /// </summary>
         public virtual bool ContinuousUse => false;
 
-        /// <summary>Uso continuo: separación mínima entre usos seguidos (m) y tiempo mínimo entre ellos (s).</summary>
-        public virtual float SpraySpacing => 0.5f;
-        public virtual float SprayInterval => 0.08f;
+        /// <summary>Uso continuo: cada cuanto se usa (s) y a que velocidad persigue el chorro al punto apuntado (m/s).</summary>
+        public virtual float SprayInterval => 0.1f;
+        public virtual float SpraySpeed => 7f;
 
         /// <summary>Uso continuo, solo servidor: un «trozo» en <paramref name="target"/>. true = se ha gastado del todo.</summary>
         public virtual bool ServerSprayAt(PlayerController user, ItemData item, Vector3 target) => false;
